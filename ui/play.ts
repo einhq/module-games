@@ -1,9 +1,10 @@
 import type { GameEntry, MultiplayerSpec, ServerInfo } from '../lib/api.ts';
+import type { RunningGame } from './adapter.ts';
 
 /**
  * What the play page decides without the browser: the game an invitation is played with, the map a
- * host is offered first, the frame's shape, and what a game that stopped says. Import-free but for
- * the contract's types, so tests read it as it is.
+ * host is offered first, the frame's shape, what a game that stopped says, and telling a game it is
+ * stopped. Import-free but for the contract's types, so tests read it as it is.
  */
 
 /** How many of the game's last printed lines an error shows: an engine that gives up prints why before it exits. */
@@ -69,4 +70,13 @@ export function serverLine(server: ServerInfo, spec?: Pick<MultiplayerSpec, 'mod
 /** The game whose id is `id` in the route of the page at `pathname`, `<route>/<id>`: the same route with `id` last. */
 export function gamePath(pathname: string, id: string): string {
   return pathname.replace(/[^/]*$/, encodeURIComponent(id));
+}
+
+/** Tell `running`, if any, that it is stopped (`RunningGame.stop`); a game that fails to stop says so on the console. */
+export function stopGame(running: RunningGame | null | undefined): void {
+  try {
+    running?.stop?.();
+  } catch (error) {
+    console.warn('the game did not stop', error);
+  }
 }

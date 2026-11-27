@@ -2,11 +2,11 @@ import { type RefObject, useEffect, useRef } from 'react';
 import type { RunningGame } from './adapter.ts';
 
 /**
- * Run `running` while it is set: `step()` on every animation frame, then a copy of its frame onto
- * `canvas` when it has drawn a new one, the canvas as large as the frame, which a game's video
- * options may change; `onSize` hears each new size. `onEnd` hears what `step` threw when the game
- * ended, Quit included, and the loop stops. A hidden page draws no frames, so the game stands still
- * while it is hidden.
+ * Run `running` while it is set: `step()` on every animation frame, then its frame onto `canvas`
+ * when it has drawn a new one, copied (`draw`) or painted (`paint`), the canvas as large as the
+ * frame, which a game's video options may change; `onSize` hears each new size. `onEnd` hears what
+ * `step` threw when the game ended, Quit included, and the loop stops. A hidden page draws no
+ * frames, so the game stands still while it is hidden.
  */
 export function useGameLoop(
   running: RunningGame | null,
@@ -21,6 +21,8 @@ export function useGameLoop(
   useEffect(() => {
     const context = canvas.current?.getContext('2d');
     if (!running || !context) return;
+    // The canvas's size, and the image a game that draws copies its frame into.
+    let shown: { width: number; height: number } | undefined;
     let image: ImageData | undefined;
     let drawn = -1;
     let request = 0;
@@ -35,14 +37,18 @@ export function useGameLoop(
       if (frames !== drawn) {
         drawn = frames;
         const [width, height] = [running.width(), running.height()];
-        if (image?.width !== width || image?.height !== height) {
+        if (shown?.width !== width || shown?.height !== height) {
           context.canvas.width = width;
           context.canvas.height = height;
-          image = context.createImageData(width, height);
+          shown = { width, height };
+          image = running.paint ? undefined : context.createImageData(width, height);
           handlers.current.onSize?.(width, height);
         }
-        running.draw(image);
-        context.putImageData(image, 0, 0);
+        if (running.paint) running.paint(context);
+        else if (image) {
+          running.draw?.(image);
+          context.putImageData(image, 0, 0);
+        }
       }
       request = requestAnimationFrame(step);
     };

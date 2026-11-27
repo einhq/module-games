@@ -1,6 +1,6 @@
 {
   "name": "games",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Games: a card for each game the installed game modules have, the page each is played on, and what those modules share: saves, sound, dropped files and playing together",
   "license": "MIT",
   "coreApi": "^0.15.75",
@@ -11,7 +11,9 @@
     "./png": "./lib/png.ts",
     "./adapter": "./ui/adapter.ts",
     "./page": "./ui/page.tsx",
-    "./card": "./ui/card.tsx"
+    "./card": "./ui/card.tsx",
+    "./worker": "./ui/worker.ts",
+    "./engine": "./ui/engine/mod.ts"
   },
   "imports": {
     "@games/catalog": "./lib/catalog.ts",

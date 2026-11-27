@@ -1,5 +1,8 @@
 import type { GameEntry } from '../lib/api.ts';
 import type { Network } from '../lib/net.ts';
+import type { Kept, MusicSink, Written } from './engine/messages.ts';
+
+export type { Kept, MusicSink, Written } from './engine/messages.ts';
 
 /**
  * What a game module gives the games module to play its games with: its engine behind one
@@ -67,10 +70,19 @@ export type RunningGame = {
   /** The frame's size, which the game's video options may change. */
   width(): number;
   height(): number;
-  /** How many frames the game has drawn: a new number means a new frame to copy. */
+  /** How many frames the game has drawn: a new number means a new frame to show. */
   frames(): number;
-  /** Copy the current frame into `image`, which is `width()` by `height()`. */
-  draw(image: ImageData): void;
+  /**
+   * Copy the current frame into `image`, which is `width()` by `height()`. A game gives exactly one
+   * of `draw` and `paint`: `draw` when its frame is pixels it can copy at once.
+   */
+  draw?(image: ImageData): void;
+  /**
+   * Draw the current frame onto `context`, whose canvas is already `width()` by `height()`: for a
+   * game that has its frame as something drawable, an `ImageBitmap` a worker's `OffscreenCanvas`
+   * gave or a canvas of its own. A game gives exactly one of `draw` and `paint`.
+   */
+  paint?(context: CanvasRenderingContext2D): void;
   /**
    * Run the game on, once each animation frame. Throws when the game ends: what `quitted`
    * recognises when the player chose Quit, anything else when it failed.
@@ -89,6 +101,13 @@ export type RunningGame = {
   /** Leave the hosted game played in, telling its server. */
   disconnect?(): void;
   /**
+   * The page or card is done with the game: it was stopped, it ended (`step` threw, Quit
+   * included), or another game took its place. Called once, after `keep` and `disconnect`; not when
+   * the tab is closed, since the browser may bring the page back. A game whose engine runs in a
+   * worker ends the worker.
+   */
+  stop?(): void;
+  /**
    * Whether a menu of the game's or its console is up, which the player works without the mouse:
    * on the page, the game has the mouse only while none is.
    */
@@ -106,23 +125,6 @@ export function quitted(error: unknown): boolean {
   const exit = error as { name?: string; status?: number } | null;
   return exit?.name === 'ExitStatus' && exit.status === 0;
 }
-
-/** One of the files a game keeps: its path in the player's saves folder of the game (`s0.sav`, `save/s1/game.ssv`), and its bytes. */
-export type Kept = { name: string; data: Uint8Array<ArrayBuffer> };
-
-/**
- * What the game wrote at once: a file, or a save slot's folder (`folder`, `save/s1`) with all its
- * files, which replace whatever was kept of the slot before.
- */
-export type Written = { files: Kept[]; folder?: string };
-
-/** What a game's engine calls to play music from files, a track at a time. */
-export type MusicSink = {
-  play(track: number, looping: boolean): void;
-  stop(): void;
-  pause(paused: boolean): void;
-  volume(level: number): void;
-};
 
 /**
  * A game's sound on Web Audio, opened by the page in the click that starts the game (a browser lets

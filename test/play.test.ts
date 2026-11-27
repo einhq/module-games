@@ -1,13 +1,14 @@
 /**
  * What the play page decides without a browser: the game an invitation is played with, the map a
  * host is offered first, the frame's shape and pixels, what a stopped game says, when a game ended
- * on Quit, and the keys and buttons a game holds, each going up to it once and all let go of at once.
+ * on Quit, the keys and buttons a game holds, each going up to it once and all let go of at once, and
+ * telling a game it is stopped.
  */
 import { assert, assertEquals, assertFalse } from '@std/assert';
 import type { GameEntry, ServerInfo } from '../lib/api.ts';
 import { quitted, type RunningGame } from '../ui/adapter.ts';
 import { HeldInput } from '../ui/input.ts';
-import { describe, firstMap, frameWidth, gamePath, modeLabel, pixelated, playedWith, serverLine } from '../ui/play.ts';
+import { describe, firstMap, frameWidth, gamePath, modeLabel, pixelated, playedWith, serverLine, stopGame } from '../ui/play.ts';
 
 const game = (id: string, more: Partial<GameEntry> = {}): GameEntry => ({ id, title: id, state: 'installed', ...more });
 
@@ -144,4 +145,19 @@ Deno.test('without a game running nothing is held', () => {
   const held = new HeldInput(() => null);
   assertFalse(held.key(true, 'KeyW'));
   assertFalse(held.button(true, 0));
+});
+
+Deno.test('a game is told it is stopped, and one that fails to stop, or has no stop, is let go of all the same', () => {
+  const { running } = fakeGame([]);
+  let stopped = 0;
+  stopGame({ ...running, stop: () => stopped++ });
+  assertEquals(stopped, 1);
+  stopGame({
+    ...running,
+    stop: () => {
+      throw new Error('gone');
+    },
+  });
+  stopGame(running);
+  stopGame(null);
 });

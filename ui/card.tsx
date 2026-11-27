@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import type { GameEntry } from '../lib/api.ts';
 import type { GameAdapter, RunningGame } from './adapter.ts';
 import { useGameLoop } from './loop.ts';
-import { DEFAULT_FRAME, type FrameSize, frameWidth } from './play.ts';
+import { DEFAULT_FRAME, type FrameSize, frameWidth, stopGame } from './play.ts';
 
 /**
  * A dashboard card of a game module's: a game of `adapter`'s (the `game` search parameter, else the
@@ -17,6 +17,12 @@ export function DemoCard<G extends GameEntry>({ adapter }: { adapter: GameAdapte
   const id = params.get('game');
   const canvas = useRef<HTMLCanvasElement>(null);
   const [running, setRunning] = useState<RunningGame | null>(null);
+  // The game the card plays until it stops it: when it ends, or the card plays another or goes.
+  const owned = useRef<RunningGame | null>(null);
+  const release = () => {
+    stopGame(owned.current);
+    owned.current = null;
+  };
   const [problem, setProblem] = useState<string>();
   const [drawn, setDrawn] = useState<FrameSize>(adapter.frame ?? DEFAULT_FRAME);
   // The adapter's shape when it gives one, else each frame's own, as on the game's page.
@@ -34,16 +40,25 @@ export function DemoCard<G extends GameEntry>({ adapter }: { adapter: GameAdapte
         return;
       }
       const started = await adapter.start({ game, log: () => undefined, kept: [], demo: true });
-      if (current) setRunning(started);
+      if (!current) {
+        stopGame(started);
+        return;
+      }
+      owned.current = started;
+      setRunning(started);
     })().catch((error) => {
       if (current) setProblem(error instanceof Error ? error.message : String(error));
     });
     return () => {
       current = false;
+      release();
     };
   }, [adapter, id]);
 
   useGameLoop(running, canvas, () => {
+    // A game stopped before the loop let go of it is not the card's any more.
+    if (owned.current !== running) return;
+    release();
     setRunning(null);
     setProblem('The game stopped');
   }, (width, height) => setDrawn({ width, height }));

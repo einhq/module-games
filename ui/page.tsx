@@ -40,7 +40,7 @@ import {
   SERVERS_COMMAND,
   stopServer,
 } from './multiplayer.ts';
-import { DEFAULT_FRAME, describe, firstMap, type FrameSize, frameWidth, gamePath, LOG_TAIL, pixelated, playedWith, serverLine } from './play.ts';
+import { DEFAULT_FRAME, describe, firstMap, type FrameSize, frameWidth, gamePath, LOG_TAIL, pixelated, playedWith, serverLine, stopGame } from './play.ts';
 import { keeper, loadKept, savesFolder } from './saves.ts';
 import { openSound } from './sound.ts';
 
@@ -178,23 +178,29 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     }
   }, [game, module?.fetch, refresh]);
 
-  const stop = useCallback(() => {
-    // The player's settings are kept as Quit keeps them, while the game is still there to write them;
-    // and a server is told the player has gone, before the connection to it closes.
-    try {
-      engine.current?.keep?.();
-      if (link.current) engine.current?.disconnect?.();
-    } catch {
-      // A game that already ended wrote them when it did.
+  // Done with the game: `ended` when it has ended itself, Quit included, and wrote its settings
+  // then if it could. Otherwise the player's settings are kept as Quit keeps them, while the game is
+  // still there to write them; and a server is told the player has gone, before the connection to it
+  // closes. The game hears last that it is stopped.
+  const stop = useCallback((ended = false) => {
+    const running = engine.current;
+    engine.current = null;
+    if (!ended) {
+      try {
+        running?.keep?.();
+        if (link.current) running?.disconnect?.();
+      } catch {
+        // A game that already ended wrote them when it did.
+      }
     }
+    stopGame(running);
     link.current?.close();
     link.current = null;
-    engine.current = null;
     sound.current?.close();
     sound.current = null;
     if (frame.current && document.pointerLockElement === frame.current) document.exitPointerLock();
   }, []);
-  useEffect(() => stop, [stop]);
+  useEffect(() => () => stop(), [stop]);
   // Closing or reloading the tab unmounts nothing, so the player's settings are written as the page
   // goes, and a server is told the player has gone rather than keep them until it gives up on them;
   // the game runs on in a page the browser keeps in its cache to bring back.
@@ -251,7 +257,10 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
           console.info(`[${adapter.module}] ${line}`);
         },
       });
-      if (sound.current !== audio) return;
+      if (sound.current !== audio) {
+        stopGame(running);
+        return;
+      }
       engine.current = running;
       setState({ kind: 'running', running, ...(seat ? { seat } : {}) });
       frame.current?.focus();
@@ -277,9 +286,10 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
 
   const running = state.kind === 'running' ? state.running : null;
   useGameLoop(running, canvas, (error) => {
+    // A game stopped before the loop let go of it is not the game on the page.
+    if (engine.current !== running) return;
     // The game has ended: it wrote its settings itself on Quit, and can write nothing after an error.
-    engine.current = null;
-    stop();
+    stop(true);
     // Quit from the game's menu leaves the page as it was before Play.
     setState(quitted(error) ? { kind: 'idle' } : { kind: 'error', message: describe(error, log.current) });
   }, (width, height) => setDrawn({ width, height }));

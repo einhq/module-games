@@ -9,3 +9,13 @@ game is played on, saved games in the player's home, sound, keys and the mouse, 
 together over one socket node per hosted game.
 
 It is developed inside a checkout of EiN core, as `modules/games`.
+
+A game's engine runs in a Web Worker of its module, never on the page: the page asks it for a frame
+at each animation frame and paints what it answers. Games gives both ends: `@games/worker`
+(`startWorkerGame`) starts the worker from the module's adapter and drives it as the page's
+`RunningGame`, and `@games/engine` (`serveEngine`, with helpers for an engine built with
+Emscripten) runs the engine in the worker. The engine reads the game's files from EiN as it asks,
+with synchronous range requests, draws on an `OffscreenCanvas`, and mixes its sound for the page to
+play. Everything goes by `postMessage`, without shared memory, and the engine has a platform layer
+of its own rather than SDL, whose browser port needs the page's DOM. How to write one is on
+[einhq.eu](https://einhq.eu/docs/develop/modules.html#offer-games).
