@@ -1,0 +1,103 @@
+#!ts
+/** games-host — host a game for others to join: the service that runs its module's games runs it. */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import type { GameEntry, ServerInfo } from '@games/api';
+import { listGames, readModules } from '@games/catalog';
+import { messageOf, moduleServers, newId, readServer, waitFor, writeServer } from '@games/servers';
+
+/** How long the service may take to load the game and start it. */
+const START_MS = 150_000;
+
+const gamesHost = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['max', 'mode'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const [moduleName, gameId, wanted] = flags._.map(String);
+  const fail = async (message: string) => {
+    await cmd.writeError(`games-host: ${message}\n`);
+    return 1;
+  };
+  if (!moduleName || !gameId) return await fail('which game? games-host <module> <game> [map]; games-list lists them');
+  const user = cmd.env.USER;
+  if (!user) return await fail('sign in to host a game');
+
+  const module = (await readModules(cmd)).modules.find((found) => found.name === moduleName);
+  if (!module) return await fail(`${moduleName} is not a game module here; games-list lists them`);
+  const spec = module.multiplayer;
+  if (!spec) return await fail(`${module.title}'s games are not played together`);
+  let games: GameEntry[];
+  try {
+    games = await listGames(cmd, module);
+  } catch (error) {
+    return await fail(messageOf(error));
+  }
+  const game = games.find((found) => found.id === gameId);
+  if (!game) return await fail(`${module.title} has no game ${gameId}; games-list lists them`);
+  if (game.state !== 'installed') return await fail(`${game.title} is not installed`);
+  const maps = game.maps ?? [];
+  if (!game.hostable || maps.length === 0) return await fail(`${game.title} cannot be hosted`);
+  const map = wanted ?? spec.defaultMaps?.find((name) => maps.includes(name)) ?? maps[0];
+  if (!maps.includes(map)) return await fail(`${game.title} has no map ${map}; it has ${maps.join(', ')}`);
+  const mode = flags.mode === undefined ? spec.modes[0]?.value : String(flags.mode);
+  if (!mode || !spec.modes.some((found) => found.value === mode)) return await fail(`--mode is ${spec.modes.map((found) => found.value).join(' or ')}`);
+  const maxPlayers = flags.max === undefined ? spec.defaultPlayers : Number(flags.max);
+  if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > spec.maxPlayers) return await fail(`--max takes 2 to ${spec.maxPlayers} players`);
+  if (!(await cmd.sys.vfs.exists(cmd.access, moduleServers(module.name)))) {
+    return await fail(
+      spec.transport === 'relay'
+        ? 'the games-relay service is not running, so nobody runs games here: an administrator starts it with service start games-relay'
+        : `the service that runs ${module.title}'s games is not running, so nobody runs them here: an administrator starts it`,
+    );
+  }
+
+  const id = await newId(cmd);
+  const info: ServerInfo = {
+    id,
+    module: module.name,
+    game: game.id,
+    title: game.title,
+    ...(game.family ? { family: game.family } : {}),
+    map,
+    mode,
+    maxPlayers,
+    startedBy: user,
+    startedAt: new Date().toISOString(),
+    state: 'starting',
+    players: [],
+  };
+  try {
+    await cmd.sys.vfs.create(cmd.access, 'directory', moduleServers(module.name), id, { props: { mode: 0o755 } });
+    await writeServer(cmd, info);
+  } catch (error) {
+    return await fail(`could not make the game's folder: ${messageOf(error)}`);
+  }
+
+  let now: ServerInfo | undefined;
+  const settled = await waitFor(async () => (now = await readServer(cmd, module.name, id))?.state !== 'starting', START_MS, 500);
+  if (!settled) return await fail(`the service did not start ${id} within ${START_MS / 1000} s; games-stop ${id} gives up on it`);
+  if (now?.state !== 'running') return await fail(`${id} did not start: ${now?.error ?? 'it was stopped'}`);
+  if (cmd.json) await cmd.writeJSON(now satisfies ServerInfo);
+  else await cmd.writeLn(id);
+  return 0;
+};
+
+gamesHost.spec = {
+  name: 'games-host',
+  effect: 'write' as const,
+  description:
+    "Host a game that others here join, or guests from another EiN with games-invite: its module's service runs it until you stop it with games-stop or nobody has played for five minutes",
+  args: [
+    { name: 'module', type: 'string' as const, description: 'the game module, as games-list lists it' },
+    { name: 'game', type: 'string' as const, description: 'the game, by its id in the module, as games-list lists it' },
+    { name: 'map', type: 'string' as const, description: "the map to start on, one of the game's; the first of the module's usual maps the game has, else its first" },
+  ],
+  flags: [
+    { name: 'max', type: 'number' as const, description: "how many may play, from 2 to the module's most; the module's usual number when not given" },
+    { name: 'mode', type: 'string' as const, description: "how the game is played, one of the module's modes; its first when not given" },
+  ],
+  examples: ['games-host arcade demo', 'games-host arcade full arena2 --max 4 --mode coop'],
+  returns: 'The hosted game as its server.json has it once it runs: id, module, game, title, family, map, mode, maxPlayers, startedBy, startedAt, state and players.',
+};
+
+export default gamesHost;

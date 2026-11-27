@@ -1,0 +1,38 @@
+#!ts
+/** games-stop — stop a hosted game. */
+import type { CmdReturn, Command } from '@ein/client';
+import { isAdmin } from '@ein/client';
+import { findServer, serverPath, serverStop, waitFor } from '@games/servers';
+
+/** How long the service may take to stop the game and take its folder away. */
+const STOP_MS = 15_000;
+
+const gamesStop = async (cmd: Command): CmdReturn => {
+  const [id] = cmd.args.filter((arg) => !arg.startsWith('-'));
+  const fail = async (message: string) => {
+    await cmd.writeError(`games-stop: ${message}\n`);
+    return 1;
+  };
+  if (!id) return await fail('which game? games-servers lists them');
+  const info = await findServer(cmd, id);
+  if (!info) return await fail(`there is no hosted game ${id}; games-servers lists them`);
+  if (info.startedBy !== cmd.env.USER && !isAdmin(cmd.access)) return await fail(`${id} is ${info.startedBy}'s: only they or an administrator stop it`);
+  await cmd.sys.vfs.ensure(cmd.access, 'file', serverPath(info.module, id), 'stop', { props: { tier: 'db', mode: 0o644 } });
+  if (!(await waitFor(async () => !(await cmd.sys.vfs.exists(cmd.access, serverPath(info.module, id))), STOP_MS))) {
+    return await fail(`the service has not stopped ${id} yet; is it running?`);
+  }
+  if (!cmd.json) await cmd.writeLn(`${id} stopped`);
+  return 0;
+};
+
+gamesStop.spec = {
+  name: 'games-stop',
+  effect: 'write' as const,
+  description: 'Stop a hosted game, which drops everyone in it; the one who hosted it or an administrator may',
+  args: [{ name: 'id', type: 'string' as const, description: "the hosted game's id, as games-servers lists it" }],
+  flags: [],
+  examples: ['games-stop k3x9'],
+  returns: 'Nothing; the game is stopped and its folder gone.',
+};
+
+export default gamesStop;

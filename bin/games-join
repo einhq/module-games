@@ -1,0 +1,36 @@
+#!ts
+/** games-join — the way into a hosted game: the socket a player's page connects to. */
+import type { CmdReturn, Command } from '@ein/client';
+import type { Seat } from '@games/api';
+import { findServer, seatOf } from '@games/servers';
+
+const gamesJoin = async (cmd: Command): CmdReturn => {
+  const [id] = cmd.args.filter((arg) => !arg.startsWith('-'));
+  const fail = async (message: string) => {
+    await cmd.writeError(`games-join: ${message}\n`);
+    return 1;
+  };
+  if (!id) return await fail('which game? games-servers lists them');
+  if (!cmd.env.USER) return await fail('sign in to join a game');
+  const info = await findServer(cmd, id);
+  if (!info) return await fail(`there is no hosted game ${id}; games-servers lists them`);
+  if (info.state !== 'running') return await fail(`${id} is ${info.state}${info.error ? `: ${info.error}` : ''}`);
+
+  const seat = seatOf(info);
+  if (cmd.json) await cmd.writeJSON(seat satisfies Seat);
+  else await cmd.writeLn(`connect to ${seat.socket} (mode=rw), and the game to ${seat.address}`);
+  return 0;
+};
+
+gamesJoin.spec = {
+  name: 'games-join',
+  effect: 'read' as const,
+  description:
+    "The way into a hosted game: its socket node, which a player's page connects to and carries the game's datagrams both ways over, and the address the game connects to",
+  args: [{ name: 'id', type: 'string' as const, description: "the hosted game's id, as games-servers lists it" }],
+  flags: [],
+  examples: ['games-join k3x9'],
+  returns: "The hosted game's id, its module, the game's id, title and family, its map, the path of its socket, and the address the game connects to.",
+};
+
+export default gamesJoin;

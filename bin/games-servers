@@ -1,0 +1,52 @@
+#!ts
+/** games-servers — the games people host, with who plays in each. */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import type { ServerInfo } from '@games/api';
+import { readModules } from '@games/catalog';
+import { listServers } from '@games/servers';
+
+const gamesServers = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['module'], boolean: ['count', 'relay'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  let servers = await listServers(cmd, flags.module === undefined ? undefined : String(flags.module));
+  if (flags.relay) {
+    const relayed = new Set((await readModules(cmd)).modules.filter((module) => module.multiplayer?.transport === 'relay').map((module) => module.name));
+    servers = servers.filter((server) => relayed.has(server.module));
+  }
+  if (flags.count) {
+    const running = servers.filter((server) => server.state === 'running');
+    const playing = running.reduce((sum, server) => sum + server.players.length, 0);
+    await cmd.writeLn(`${running.length} ${running.length === 1 ? 'game' : 'games'}, ${playing} playing`);
+  } else if (cmd.json) {
+    await cmd.writeJSON(servers satisfies ServerInfo[]);
+  } else {
+    for (const server of servers) {
+      const players = server.players.map((player) => player.frags === undefined ? player.name : `${player.name} ${player.frags}`).join(', ');
+      await cmd.writeLn(
+        `${server.id}  ${server.module}  ${server.title}  ${server.map}  ${server.mode}  ${server.players.length}/${server.maxPlayers}  ${server.state}  by ${server.startedBy}${
+          players ? `  ${players}` : ''
+        }${server.error ? `  ${server.error}` : ''}`,
+      );
+    }
+  }
+  return 0;
+};
+
+gamesServers.spec = {
+  name: 'games-servers',
+  effect: 'read' as const,
+  description: 'List the games people host, of every game module or of one, with who plays in each',
+  args: [],
+  flags: [
+    { name: 'module', type: 'string' as const, description: 'Only the games of this game module' },
+    { name: 'relay', type: 'bool' as const, description: 'Only the games the games-relay service runs: those of the modules whose players play peer to peer' },
+    { name: 'count', type: 'bool' as const, description: 'Say only how many games run and how many play, in one line' },
+  ],
+  examples: ['games-servers', 'games-servers --module arcade --count'],
+  returns:
+    "One entry per hosted game: its id, its module, the game's id, title and family, the map, the mode, how many may play, who hosted it and when, its state (starting, running or failed, with the error), and its players with their frags, pings and seats.",
+};
+
+export default gamesServers;

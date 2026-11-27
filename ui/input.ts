@@ -1,0 +1,314 @@
+import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+import type { RunningGame } from './adapter.ts';
+
+/**
+ * The keys and mouse buttons a game holds down: each one the game took going down, so it goes up to
+ * the game too, and every one of them let go of at once when the game loses the focus or the mouse,
+ * where its own going up would never reach the game.
+ */
+export class HeldInput {
+  readonly #keys = new Set<string>();
+  readonly #buttons = new Set<number>();
+
+  constructor(private readonly game: () => RunningGame | null) {}
+
+  /**
+   * The key `code` went down or up. Answers whether the game has it, which the page then keeps
+   * from the shell: a key going down that the game takes, again while it is held (the browser's
+   * repeat), and going up once held.
+   */
+  key(pressed: boolean, code: string): boolean {
+    const game = this.game();
+    if (!game) return false;
+    if (!pressed) {
+      if (!this.#keys.delete(code)) return false;
+      game.key(false, code);
+      return true;
+    }
+    if (this.#keys.has(code)) return true;
+    if (!game.key(true, code)) return false;
+    this.#keys.add(code);
+    return true;
+  }
+
+  /** The mouse button `button` went down or up while the game has the mouse; answers whether the game has it, as `key` does. */
+  button(pressed: boolean, button: number): boolean {
+    const game = this.game();
+    if (!game) return false;
+    if (!pressed) {
+      if (!this.#buttons.delete(button)) return false;
+      game.button(false, button);
+      return true;
+    }
+    if (this.#buttons.has(button)) return true;
+    if (!game.button(true, button)) return false;
+    this.#buttons.add(button);
+    return true;
+  }
+
+  /** Let go of every key and button held. */
+  release(): void {
+    const game = this.game();
+    for (const code of this.#keys) game?.key(false, code);
+    for (const button of this.#buttons) game?.button(false, button);
+    this.#keys.clear();
+    this.#buttons.clear();
+  }
+}
+
+/**
+ * How long after the page itself went fullscreen or left it, or took or gave back the mouse, the
+ * browser's own changes to them are the page's doing.
+ */
+const OWN_CHANGE_MS = 1000;
+
+/**
+ * How close to the browser taking the mouse back or leaving fullscreen an Escape the game had
+ * counts as the one that did it, and how long the page waits for it.
+ */
+const ESCAPE_MS = 150;
+
+/** Chromium's keyboard lock, which hands a fullscreen page keys the browser would take: Escape and F11 for the game. */
+const keyboard = (navigator as Navigator & { keyboard?: { lock(codes?: string[]): Promise<void>; unlock(): void } }).keyboard;
+
+/** What `useGameInput` answers: the line under the frame's states, and fullscreen. */
+type GameInput = {
+  /** Whether the game has the mouse. */
+  locked: boolean;
+  /** Whether the frame has the focus. */
+  focused: boolean;
+  /** Whether the frame is fullscreen. */
+  fullscreen: boolean;
+  /** Turn fullscreen on or off, in the click or key press a browser goes fullscreen in. */
+  toggleFullscreen(): void;
+};
+
+/**
+ * Hand `running` the keys while `frame` has the focus, and with `pointer` the mouse while the game
+ * has it (the browser's pointer lock), and show it fullscreen while it is to be.
+ *
+ * Fullscreen follows the game's `fullscreen()`, which its own video menu may set, or the page's own
+ * wish for a game without one; F11 and `toggleFullscreen` turn it on and off. A browser goes
+ * fullscreen only on a key or a click, so a game starts in the page, and a browser that leaves
+ * fullscreen itself (Escape where there is no keyboard lock, Escape held down where there is) turns
+ * the wish off. Fullscreen, Escape and F11 are the game's (the keyboard lock), and the game keeps the
+ * mouse, its menus up or not, until fullscreen is turned off or the game ends.
+ *
+ * In the page a click on the frame gives the game the mouse, and the browser's Escape takes it back.
+ * A game that says when its menu is up (`menu()`) has the mouse only while none is: the page gives
+ * it back as a menu opens and takes it again as the menu closes, a click hands it over only then,
+ * and an Escape the browser kept to take the mouse back, or to leave fullscreen, opens the game's
+ * menu as the game's own Escape would.
+ *
+ * The listeners are on the window in the capture phase, so the shell's own (on the document, and
+ * the window's bubbling phase) never see a key or button the game takes. A key with Meta held down
+ * stays the browser's. Every key and button held is let go of when the window loses the focus, the
+ * frame does, or the game the mouse.
+ */
+export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLElement | null>, pointer: boolean): GameInput {
+  const [locked, setLocked] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const toggle = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const node = frame.current;
+    if (!running || !node) return;
+    const held = new HeldInput(() => running);
+    const captured = () => document.pointerLockElement === node;
+    const fullscreened = () => document.fullscreenElement === node;
+    const inside = () => captured() || node.contains(document.activeElement);
+    // The page's own wish for a game that has none.
+    let wish = false;
+    const wanted = () => running.fullscreen?.() ?? wish;
+    const want = (on: boolean) => running.setFullscreen ? running.setFullscreen(on) : wish = on;
+    // Until when the browser's changes to the pointer lock and fullscreen are the page's own doing.
+    let own = 0;
+    const ownChange = () => own = performance.now() + OWN_CHANGE_MS;
+    // When the game last had Escape pressed.
+    let escaped = -Infinity;
+    // Whether a menu was up at the last look, and whether the page has asked for fullscreen.
+    let menu: boolean | undefined;
+    let asked = false;
+    const capture = () => {
+      if (pointer && !captured()) void Promise.resolve(node.requestPointerLock()).catch(() => undefined);
+    };
+    const uncapture = () => {
+      if (!captured()) return;
+      ownChange();
+      document.exitPointerLock();
+    };
+    // Bring the browser's fullscreen and pointer lock in line with the game.
+    const sync = () => {
+      if (wanted() !== asked) {
+        asked = wanted();
+        if (asked && !fullscreened()) {
+          ownChange();
+          // A browser takes up the key or click it goes fullscreen in, so the mouse is taken first.
+          capture();
+          node.requestFullscreen().then(() => {
+            void keyboard?.lock(['Escape', 'F11']).catch(() => undefined);
+            capture();
+          }, () => {
+            asked = false;
+            want(false);
+            if (running.menu?.()) uncapture();
+          });
+        } else if (!asked && fullscreened()) {
+          ownChange();
+          keyboard?.unlock();
+          void document.exitFullscreen().catch(() => undefined);
+        }
+      }
+      if (!running.menu) return;
+      const up = running.menu();
+      if (up === menu) return;
+      // The mouse is handed over first by a click.
+      const first = menu === undefined;
+      menu = up;
+      if (first || fullscreened()) return;
+      if (up) uncapture();
+      else if (inside()) capture();
+    };
+    toggle.current = () => {
+      want(!wanted());
+      sync();
+      node.focus();
+    };
+    // The browser took the mouse back or left fullscreen on an Escape the game did not have, or as
+    // the window lost the focus: the game opens its menu, as Escape would.
+    const tookEscape = () => {
+      const at = performance.now();
+      if (!running.menu || at < own) return;
+      setTimeout(() => {
+        if (running.menu?.() || escaped > at - ESCAPE_MS) return;
+        running.key(true, 'Escape');
+        running.key(false, 'Escape');
+      }, ESCAPE_MS);
+    };
+    const keep = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!inside() || event.metaKey) return;
+      // F11 shows the game fullscreen rather than the browser's window, and back.
+      if (event.code === 'F11') {
+        keep(event);
+        if (!event.repeat) toggle.current?.();
+        return;
+      }
+      if (event.code === 'Escape') escaped = performance.now();
+      if (held.key(true, event.code)) keep(event);
+    };
+    // A key the game holds goes up to it wherever the focus is by then.
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'F11' && inside()) return keep(event);
+      if (held.key(false, event.code)) keep(event);
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (!node.contains(event.target as Node)) return;
+      if (!pointer) return node.focus();
+      // A click hands the game the mouse, in the page once its menus are closed; while it has the mouse the buttons are the game's.
+      if (!captured()) {
+        node.focus();
+        if (fullscreened() || !running.menu?.()) capture();
+        return;
+      }
+      if (held.button(true, event.button)) event.preventDefault();
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      if (held.button(false, event.button)) event.preventDefault();
+    };
+    const onMouseMove = (event: MouseEvent) => {
+      if (captured()) running.mouse(event.movementX, event.movementY);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (!captured() || event.deltaY === 0) return;
+      event.preventDefault();
+      running.wheel(event.deltaY < 0);
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      if (node.contains(event.target as Node)) event.preventDefault();
+    };
+    const release = () => held.release();
+    const onFocusIn = () => setFocused(true);
+    const onFocusOut = () => {
+      setFocused(false);
+      release();
+    };
+    const onLockChange = () => {
+      setLocked(captured());
+      if (captured()) return;
+      release();
+      // Leaving fullscreen, the browser lets go of the mouse too, which in the page stays the game's
+      // while no menu is up.
+      if (performance.now() < own) {
+        if (!running.menu?.()) capture();
+        return;
+      }
+      tookEscape();
+    };
+    const onFullscreenChange = () => {
+      setFullscreen(fullscreened());
+      if (fullscreened()) return;
+      keyboard?.unlock();
+      // The browser left fullscreen itself: the game goes on in the page.
+      if (asked) {
+        asked = false;
+        want(false);
+      }
+      tookEscape();
+      if (running.menu?.()) uncapture();
+      else if (performance.now() < own) capture();
+    };
+    let request = 0;
+    const look = () => {
+      sync();
+      request = requestAnimationFrame(look);
+    };
+    request = requestAnimationFrame(look);
+    setFocused(node.contains(document.activeElement));
+    globalThis.addEventListener('keydown', onKeyDown, { capture: true });
+    globalThis.addEventListener('keyup', onKeyUp, { capture: true });
+    globalThis.addEventListener('contextmenu', onContextMenu, { capture: true });
+    globalThis.addEventListener('blur', release);
+    node.addEventListener('focusin', onFocusIn);
+    node.addEventListener('focusout', onFocusOut);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    if (pointer) {
+      document.addEventListener('pointerlockchange', onLockChange);
+      globalThis.addEventListener('mousemove', onMouseMove, { capture: true });
+      globalThis.addEventListener('wheel', onWheel, { capture: true, passive: false });
+      globalThis.addEventListener('mouseup', onMouseUp, { capture: true });
+    }
+    globalThis.addEventListener('mousedown', onMouseDown, { capture: true });
+    return () => {
+      cancelAnimationFrame(request);
+      globalThis.removeEventListener('keydown', onKeyDown, { capture: true });
+      globalThis.removeEventListener('keyup', onKeyUp, { capture: true });
+      globalThis.removeEventListener('contextmenu', onContextMenu, { capture: true });
+      globalThis.removeEventListener('blur', release);
+      node.removeEventListener('focusin', onFocusIn);
+      node.removeEventListener('focusout', onFocusOut);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('pointerlockchange', onLockChange);
+      globalThis.removeEventListener('mousemove', onMouseMove, { capture: true });
+      globalThis.removeEventListener('wheel', onWheel, { capture: true });
+      globalThis.removeEventListener('mouseup', onMouseUp, { capture: true });
+      globalThis.removeEventListener('mousedown', onMouseDown, { capture: true });
+      toggle.current = null;
+      // The game has ended, or another one starts: the mouse and the screen go back to the page.
+      if (captured()) document.exitPointerLock();
+      if (fullscreened()) {
+        keyboard?.unlock();
+        void document.exitFullscreen().catch(() => undefined);
+      }
+      setLocked(false);
+      setFullscreen(false);
+    };
+  }, [running, pointer]);
+
+  const toggleFullscreen = useCallback(() => toggle.current?.(), []);
+  return { locked, focused, fullscreen, toggleFullscreen };
+}

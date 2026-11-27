@@ -1,0 +1,5 @@
+{
+  "sidebar": [
+    { "id": "games.list", "section": "browse", "label": "Games", "icon": "device-gamepad-2", "to": "/games", "order": 70, "signedIn": true }
+  ]
+}

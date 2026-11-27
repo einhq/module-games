@@ -1,0 +1,48 @@
+#!ts
+/** games-list — the game modules installed and their games, as the Games page shows them. */
+import type { CmdReturn, Command } from '@ein/client';
+import type { GamesCatalog } from '@games/api';
+import { readCatalog } from '@games/catalog';
+
+/** `bytes` as the Games page says them: `1.4 GB`, `812 MB`. */
+const bytesText = (bytes: number): string => {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const exponent = bytes > 0 ? Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1) : 0;
+  const value = bytes / 1024 ** exponent;
+  return `${value.toFixed(exponent === 0 || value >= 100 ? 0 : 1)} ${units[exponent]}`;
+};
+
+const gamesList = async (cmd: Command): CmdReturn => {
+  const catalog = await readCatalog(cmd);
+  if (cmd.json) {
+    await cmd.writeJSON(catalog satisfies GamesCatalog);
+    return 0;
+  }
+  if (catalog.modules.length === 0) await cmd.writeLn('No game module is installed.');
+  for (const module of catalog.modules) {
+    const games = catalog.games.filter((game) => game.module === module.name);
+    await cmd.writeLn(`${module.title} (${module.name}), played at ${module.route}/<id>, in ${module.folder}`);
+    if (games.length === 0) await cmd.writeLn('  no games');
+    for (const game of games) {
+      const facts = game.state === 'installed'
+        ? [game.detail, game.size !== undefined ? bytesText(game.size) : undefined]
+        : ['free to fetch', game.download !== undefined ? bytesText(game.download) : undefined];
+      await cmd.writeLn(`  ${game.id}  ${game.title}${facts.filter(Boolean).map((fact) => `  ${fact}`).join('')}`);
+    }
+  }
+  for (const problem of catalog.problems) await cmd.writeError(`games-list: ${problem}\n`);
+  return 0;
+};
+
+gamesList.spec = {
+  name: 'games-list',
+  effect: 'read' as const,
+  description: "List the game modules installed and their games: each module's drop-in in /etc/games.d, and the games its list command answers, run as the caller",
+  args: [],
+  flags: [],
+  examples: ['games-list'],
+  returns:
+    'The game modules (title, icon, the route a game is played at, its list and fetch commands, its folder, the rules it takes dropped files by, how it plays together), every game each lists (id, module, title, installed or offered, size or download, cover, path, family, maps), installed games first, and what could not be read: a drop-in that is wrong, a list command that failed.',
+};
+
+export default gamesList;
