@@ -15,6 +15,7 @@
     "@games/card": "./ui/card.tsx",
     "@games/catalog": "./lib/catalog.ts",
     "@games/engine": "./ui/engine/mod.ts",
+    "@games/folders": "./lib/folders.ts",
     "@games/host": "./lib/host.ts",
     "@games/net": "./lib/net.ts",
     "@games/page": "./ui/page.tsx",

@@ -63,7 +63,8 @@ const quit = () => Object.assign(new Error('the game quit'), { name: 'ExitStatus
  * Each animation frame the page sends the worker a tick, with the datagrams that came for the
  * game's sockets through `online.network`, but never a second before the first is answered, so a
  * slow engine is not flooded; the frame it answers with is painted (`paint`), and `menu()` and
- * `fullscreen()` say what the last answer did. The sound it mixes is played from a short queue
+ * `fullscreen()` say what the last answer did, for an engine that keeps fullscreen itself; for one
+ * that does not, the page does (`useGameInput`). The sound it mixes is played from a short queue
  * (`SoundQueue`), its music by the page's player, and the files it writes go to `onKeep`. `stop()`
  * tells the worker to end once it has done what it was asked before, `keep()` and `disconnect()`
  * among them.
@@ -85,6 +86,8 @@ export async function driveWorker<P>(
   let ticking = false;
   let menu = false;
   let fullscreen = false;
+  // Whether the engine keeps fullscreen itself, as its own video menu sets it; else the page does.
+  let ownFullscreen = false;
   let ended: Error | undefined;
   let stopped = false;
   let grace: ReturnType<typeof setTimeout> | undefined;
@@ -101,6 +104,7 @@ export async function driveWorker<P>(
   worker.onmessage = ({ data: message }) => {
     switch (message.type) {
       case 'started':
+        ownFullscreen = message.fullscreen;
         started.resolve();
         break;
       case 'log':
@@ -210,8 +214,7 @@ export async function driveWorker<P>(
       frame = undefined;
     },
     menu: () => menu,
-    fullscreen: () => fullscreen,
-    setFullscreen: (on) => post({ type: 'fullscreen', on }),
+    ...(ownFullscreen ? { fullscreen: () => fullscreen, setFullscreen: (on: boolean) => post({ type: 'fullscreen', on }) } : {}),
   };
 }
 

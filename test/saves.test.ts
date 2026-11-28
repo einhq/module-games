@@ -1,0 +1,32 @@
+/**
+ * How the page keeps what a game writes: one write after the other, each answer read to its end
+ * before the next goes out, so the browser's 64 KiB of keepalive writes in flight is never taken up
+ * by writes already done (ein/core#1669).
+ */
+import { assertEquals } from '@std/assert';
+import { keeper } from '../ui/saves.ts';
+
+Deno.test('keeper reads each answer before the next write', async () => {
+  const events: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (input: RequestInfo | URL) => {
+    const name = String(input).slice(String(input).lastIndexOf('/') + 1);
+    events.push(`put ${name}`);
+    const response = new Response('');
+    const read = response.arrayBuffer.bind(response);
+    response.arrayBuffer = () => (events.push(`read ${name}`), read());
+    return Promise.resolve(response);
+  };
+  try {
+    const errors: unknown[] = [];
+    const keep = keeper('/home/x/.game/a', { pattern: /./, depth: 0 }, (error) => errors.push(error));
+    keep({ files: [{ name: 'one.cfg', data: new Uint8Array(2016) }, { name: 'two.cfg', data: new Uint8Array(5138) }] });
+    keep({ files: [{ name: 'save0.dsg', data: new Uint8Array(61384) }] });
+    // The queue settles once both writes are kept.
+    await new Promise((done) => setTimeout(done, 50));
+    assertEquals(errors, []);
+    assertEquals(events, ['put one.cfg', 'read one.cfg', 'put two.cfg', 'read two.cfg', 'put save0.dsg', 'read save0.dsg']);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

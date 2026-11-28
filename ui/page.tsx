@@ -2,12 +2,14 @@ import {
   ActionIcon,
   Box,
   Button,
+  Combobox,
   CopyButton,
   Group,
   Loader,
   Menu,
   NumberInput,
   Paper,
+  ScrollArea,
   SegmentedControl,
   Select,
   Stack,
@@ -15,16 +17,18 @@ import {
   TextInput,
   Tooltip,
   UnstyledButton,
+  useCombobox,
 } from '@mantine/core';
 import { Dialog, DialogActions, EntityDetailHeader, HeaderTrail, TablerIcon } from '@ein/ui/components';
 import { usePhone, usePolledCommand } from '@ein/ui/hooks';
 import { fileUrl, formatBytes, formatDateTime, shq } from '@ein/ui/lib';
 import { currentUser, execCommand, notify } from '@ein/ui/signals';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { GameEntry, GameModule, GamesCatalog, Invite, MultiplayerSpec, Seat, ServerInfo } from '../lib/api.ts';
 import { type GameAdapter, quitted, type RunningGame, type Sound } from './adapter.ts';
 import { useGameInput } from './input.ts';
+import { KEYS_PANEL_MAX, KEYS_PANEL_MIN, KEYS_PANEL_MIN_HEADER, KeysDialog, KeysPanel, useKeyboard, useWidth } from './keys.tsx';
 import { useGameLoop } from './loop.ts';
 import {
   acceptInvitation,
@@ -44,6 +48,8 @@ import { DEFAULT_FRAME, describe, firstMap, type FrameSize, frameWidth, gamePath
 import { keeper, loadKept, savesFolder } from './saves.ts';
 import { openSound } from './sound.ts';
 
+/** The narrowest header whose buttons stand at its right, beside the title rather than under it. */
+const ASIDE_MIN_HEADER = 900;
 /**
  * The route handle of a game's page, which the game module's route file exports as its own
  * (`export { gamePageHandle as handle } from '@games/page'`): drawn edge to edge, a dialog of it in
@@ -100,8 +106,12 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 /** A notice of what failed and why, for a `.catch`. */
 const failed = (what: string) => (error: unknown) => notify({ message: `${what}: ${messageOf(error)}`, color: 'red' });
 
-/** A game's picture as an image's source: a `data:` URL as it is, a path in EiN's tree through `/file`. */
-const coverSource = (cover: string): string => cover.startsWith('data:') ? cover : fileUrl(cover);
+/**
+ * A game's picture as an image's source: a `data:` URL as it is, a path in EiN's tree through
+ * `/file`, with `taken` after it once the page has taken a new picture to the same path, so the
+ * browser fetches it again rather than show the one it has.
+ */
+const coverSource = (cover: string, taken = 0): string => cover.startsWith('data:') ? cover : `${fileUrl(cover)}${taken ? `?taken=${taken}` : ''}`;
 
 /**
  * The page a game of `adapter`'s module is played on, the module's route `<route>/:game`: the same
@@ -114,8 +124,12 @@ export function GamePage<G extends GameEntry>({ adapter }: { adapter: GameAdapte
 
 /**
  * The game `id` of `adapter`'s module. The header has the trail back to Games, the game's picture,
- * its description and how it is played, and its controls: playing together, Play on a map, mute,
- * fullscreen, and ⋮ with Delete game. Until the game runs, and after it ends, its cover stands
+ * its title and description and how it is played at its foot, and at its bottom right its controls:
+ * playing together, Play on a map, mute,
+ * fullscreen, and ⋮ with Keys, Use this frame as cover, while the game runs and its module says where
+ * a picture of it goes (`GameEntry.coverPath`), and Delete game. Where a keyboard plays a game whose
+ * module draws its keys (`adapter.keys`), a wide header has them in a panel above the controls, whose F11
+ * row is the fullscreen button then, and Keys opens a dialog to change them in. Until the game runs, and after it ends, its cover stands
  * dimmed in the frame behind the play button. A
  * click on Play starts the game, which is also the click a browser wants before a page may make
  * sound; with `adapter.pointer` a click on the running game hands it the mouse, and while the game
@@ -280,11 +294,11 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
 
   // The frame the game draws, and the shape it is shown at: the adapter's when it gives one, which
   // holds whatever size the game draws at (a game whose pixels are not square), else each frame's
-  // own. How many of the screen's pixels it is shown across says whether its pixels stay square.
-  const [drawn, setDrawn] = useState<FrameSize>(adapter.frame ?? DEFAULT_FRAME);
-  const shape = adapter.frame ?? drawn;
-
+  // own while the game runs, and the first shape before and after, which the cover is drawn at. How
+  // many of the screen's pixels it is shown across says whether its pixels stay square.
   const running = state.kind === 'running' ? state.running : null;
+  const [drawn, setDrawn] = useState<FrameSize>(adapter.frame ?? DEFAULT_FRAME);
+  const shape = adapter.frame ?? (running ? drawn : DEFAULT_FRAME);
   useGameLoop(running, canvas, (error) => {
     // A game stopped before the loop let go of it is not the game on the page.
     if (engine.current !== running) return;
@@ -294,6 +308,21 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     setState(quitted(error) ? { kind: 'idle' } : { kind: 'error', message: describe(error, log.current) });
   }, (width, height) => setDrawn({ width, height }));
   const { locked, focused, fullscreen, toggleFullscreen } = useGameInput(running, frame, adapter.pointer === true);
+
+  // The game's keys where a keyboard plays: in a panel at the header's top right, above its buttons,
+  // where it is wide enough, and in the dialog Keys under ⋮ opens.
+  const keyboard = useKeyboard();
+  const [top, topWidth] = useWidth();
+  const [keysOpen, setKeysOpen] = useState(false);
+  const keys = adapter.keys && game && keyboard && !phone && (adapter.keys.has?.(game) ?? true) ? adapter.keys : undefined;
+  const panel = !!keys && topWidth >= KEYS_PANEL_MIN_HEADER;
+  const panelWidth = Math.round(Math.min(KEYS_PANEL_MAX, Math.max(KEYS_PANEL_MIN, topWidth * 0.38)));
+  // In a header wide enough, the buttons stand at its bottom right, under the keys' panel, and the
+  // title and the lines under it at its foot on the left, clear of them; a narrower one, a phone's
+  // too, keeps them under the title, as every page's does.
+  const aside = !phone && topWidth >= ASIDE_MIN_HEADER;
+  const [side, sideWidth] = useWidth();
+  const clear = aside && sideWidth ? Math.max(240, topWidth - sideWidth - 64) : undefined;
 
   // A hidden page draws no frames, so the game stands still; its sound and music wait with it.
   useEffect(() => {
@@ -319,6 +348,32 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     observer.observe(node);
     return () => observer.disconnect();
   }, [framed]);
+
+  // How many pictures the page has taken of the game, which its cover's address carries.
+  const [taken, setTaken] = useState(0);
+  // The frame on the screen as the game's picture, at the game's own size: the canvas holds it as
+  // the game drew it last, and the game goes on running while it is written to the module's
+  // `coverPath`, in place of what was there.
+  const takeCover = useCallback(async () => {
+    const node = canvas.current;
+    const path = game?.coverPath;
+    if (!game || !node || !path) return;
+    try {
+      const png = await new Promise<Blob>((resolve, reject) => node.toBlob((blob) => blob ? resolve(blob) : reject(new Error('the frame could not be read')), 'image/png'));
+      // A picture put there before is an upload, frozen, so it is removed, with what EiN keeps
+      // beneath it, rather than written over.
+      await execCommand(`rm -rf ${shq(path)}`);
+      await execCommand(`mkdir -p ${shq(path.slice(0, path.lastIndexOf('/')))}`);
+      // PUT stores the body at the path as it is.
+      const response = await fetch(fileUrl(path), { method: 'PUT', body: png });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      notify({ message: `${game.title}'s picture is this frame now` });
+      setTaken((count) => count + 1);
+      refresh();
+    } catch (error) {
+      failed(`${game.title}'s picture was not taken`)(error);
+    }
+  }, [game, refresh]);
 
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
   const remove = useCallback(() => {
@@ -441,10 +496,11 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   const title = game?.title ?? adapter.title;
   const offered = game?.state === 'offered';
   const map = game && installed && adapter.startsOnMap && game.maps?.length
-    ? <MapChoice maps={game.maps} disabled={state.kind === 'loading'} onChoose={(chosen) => void play({ map: chosen })} />
+    ? <MapChoice maps={game.maps} titles={game.mapTitles} disabled={state.kind === 'loading'} onChoose={(chosen) => void play({ map: chosen })} />
     : undefined;
 
-  // How the game is played, and what a click does now: the header's line under the description.
+  // How the game is played, and what a click does now: the header's line under the description. The
+  // keys' panel, where it is shown, says the keys in place of the module's line.
   const help = (
     <Text size='xs' c='gray.4' lineClamp={2} data-game-help>
       {state.kind === 'running' && state.seat ? `On ${state.seat.server}, ${state.seat.title} on ${state.seat.map}. ` : ''}
@@ -459,9 +515,53 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         : focused
         ? ''
         : 'Click the game to give it the keyboard. '}
-      {adapter.help}
-      {' F11 toggles fullscreen.'}
+      {panel ? '' : `${adapter.help} F11 toggles fullscreen.`}
     </Text>
+  );
+
+  // The header's buttons: under the title on a phone, else at the header's bottom right.
+  const controls = game && (
+    <Group gap='xs' wrap={phone ? 'wrap' : 'nowrap'} justify='flex-end' data-game-controls>
+      {spec && (
+        <Multiplayer
+          hosted={hosted}
+          remote={remote}
+          starting={starting}
+          onStart={() => setHosting(true)}
+          onStop={stopHosted}
+          onInvite={inviteGuest}
+          onConnect={() => setConnecting(true)}
+          onDisconnect={disconnect}
+        />
+      )}
+      {map}
+      <Tooltip label={muted ? 'Sound on' : 'Sound off'}>
+        <ActionIcon variant='light' size='input-xs' onClick={toggleMuted} aria-label={muted ? 'Sound on' : 'Sound off'} data-game-mute>
+          <TablerIcon name={muted ? 'volume-off' : 'volume'} size={18} />
+        </ActionIcon>
+      </Tooltip>
+      {!panel && (
+        <Tooltip label='Fullscreen'>
+          <ActionIcon
+            variant='light'
+            size='input-xs'
+            onClick={toggleFullscreen}
+            disabled={state.kind !== 'running'}
+            aria-label='Fullscreen'
+            data-game-fullscreen
+          >
+            <TablerIcon name='maximize' size={18} />
+          </ActionIcon>
+        </Tooltip>
+      )}
+      {((installed && game.path) || keys) && (
+        <GameMenu
+          onKeys={keys && (() => setKeysOpen(true))}
+          onCover={state.kind === 'running' && game.coverPath ? takeCover : undefined}
+          onDelete={installed && game.path ? remove : undefined}
+        />
+      )}
+    </Group>
   );
 
   return (
@@ -476,57 +576,50 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         overflow: 'hidden',
       }}
     >
-      <EntityDetailHeader
-        eyebrow={<HeaderTrail steps={[{ label: 'Games', to: '/games' }]} />}
-        title={title}
-        name={title}
-        subtitle={game && (
-          <Stack gap={4}>
-            {game.description && <Text size='sm' c='gray.2' lineClamp={3} data-game-description>{game.description}</Text>}
-            {help}
-          </Stack>
+      <Box ref={top} pos='relative' style={{ flex: 'none' }} data-game-header={panel ? 'keys' : undefined}>
+        {/* Room in the header for the keys' panel above the buttons at its right. */}
+        <style>{"[data-game-header='keys'] .mrx-entity-header { min-height: 236px; }"}</style>
+        <EntityDetailHeader
+          eyebrow={<HeaderTrail steps={[{ label: 'Games', to: '/games' }]} />}
+          title={clear ? <Box component='span' display='inline-block' maw={clear}>{title}</Box> : title}
+          name={title}
+          subtitle={game && (
+            <Stack gap={4} maw={clear}>
+              {game.description && <Text size='sm' c='gray.2' lineClamp={3} data-game-description>{game.description}</Text>}
+              {help}
+            </Stack>
+          )}
+          pattern='mixed'
+          flowContent
+          coverArt={game?.cover
+            ? <img src={coverSource(game.cover, taken)} alt='' style={{ width: '100%', height: '100%', objectFit: 'cover', imageRendering: 'pixelated' }} />
+            : undefined}
+          controls={aside ? undefined : controls}
+        />
+        {aside && game && (
+          <Box
+            ref={side}
+            data-game-side
+            style={{
+              position: 'absolute',
+              top: 16,
+              right: 'var(--mantine-spacing-md)',
+              bottom: 'var(--mantine-spacing-md)',
+              // Over the header, which sticks at 99.
+              zIndex: 100,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-end',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            {panel ? <KeysPanel keys={keys} game={game} width={panelWidth} fullscreen={{ disabled: state.kind !== 'running', toggle: toggleFullscreen }} /> : <span />}
+            {controls}
+          </Box>
         )}
-        pattern='mixed'
-        flowContent
-        coverArt={game?.cover
-          ? <img src={coverSource(game.cover)} alt='' style={{ width: '100%', height: '100%', objectFit: 'cover', imageRendering: 'pixelated' }} />
-          : undefined}
-        controls={game && (
-          <Group gap='xs' wrap='wrap' justify='flex-end' data-game-controls>
-            {spec && (
-              <Multiplayer
-                hosted={hosted}
-                remote={remote}
-                starting={starting}
-                onStart={() => setHosting(true)}
-                onStop={stopHosted}
-                onInvite={inviteGuest}
-                onConnect={() => setConnecting(true)}
-                onDisconnect={disconnect}
-              />
-            )}
-            {map}
-            <Tooltip label={muted ? 'Sound on' : 'Sound off'}>
-              <ActionIcon variant='light' size='input-xs' onClick={toggleMuted} aria-label={muted ? 'Sound on' : 'Sound off'} data-game-mute>
-                <TablerIcon name={muted ? 'volume-off' : 'volume'} size={18} />
-              </ActionIcon>
-            </Tooltip>
-            <Tooltip label='Fullscreen'>
-              <ActionIcon
-                variant='light'
-                size='input-xs'
-                onClick={toggleFullscreen}
-                disabled={state.kind !== 'running'}
-                aria-label='Fullscreen'
-                data-game-fullscreen
-              >
-                <TablerIcon name='maximize' size={18} />
-              </ActionIcon>
-            </Tooltip>
-            {installed && game.path && <GameMenu onDelete={remove} />}
-          </Group>
-        )}
-      />
+      </Box>
+      {keys && game && <KeysDialog keys={keys} game={game} opened={keysOpen} onClose={() => setKeysOpen(false)} />}
       <ConfirmDialog confirmation={confirming} onClose={() => setConfirming(null)} />
       {spec && game && (
         <>
@@ -555,12 +648,13 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
             background: fullscreen ? '#000' : undefined,
           }}
         >
-          {/* As large as fits, at the frame's shape. */}
+          {/* As large as fits, at the frame's shape: a frame drawn at another shape (a console's 8:7) is stretched to it, not let grow taller. */}
           <Box
             pos='relative'
             style={{
               width: frameWidth(shape),
               aspectRatio: `${shape.width} / ${shape.height}`,
+              minHeight: 0,
               background: '#000',
               flex: 'none',
             }}
@@ -591,7 +685,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
                 style={{
                   overflow: 'auto',
                   background: game.cover
-                    ? `linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.6)), center / 100% 100% no-repeat url("${coverSource(game.cover)}") #000`
+                    ? `linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.6)), center / 100% 100% no-repeat url("${coverSource(game.cover, taken)}") #000`
                     : 'rgba(0, 0, 0, 0.75)',
                   imageRendering: 'pixelated',
                 }}
@@ -665,28 +759,63 @@ function Absent({ listing, error }: { listing: boolean; error?: string }) {
   );
 }
 
-/** Play on a map: a choice of the game's maps, searched by name, which starts the game on the one chosen. */
-function MapChoice({ maps, disabled, onChoose }: { maps: string[]; disabled: boolean; onChoose: (map: string) => void }) {
+/** Play on a map: a button whose dropdown lists the game's maps, by their titles where the game has them, under a filter of names and titles; the one chosen starts the game on it. */
+function MapChoice({ maps, titles, disabled, onChoose }: { maps: string[]; titles?: Record<string, string>; disabled: boolean; onChoose: (map: string) => void }) {
+  const combobox = useCombobox({
+    onDropdownClose: () => {
+      combobox.resetSelectedOption();
+      setFilter('');
+    },
+    onDropdownOpen: () => combobox.focusSearchInput(),
+  });
+  const [filter, setFilter] = useState('');
+  const shown = useMemo(() => {
+    const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+    return maps.filter((name) => words.every((word) => `${name} ${titles?.[name] ?? ''}`.toLowerCase().includes(word)));
+  }, [maps, titles, filter]);
   return (
-    <Select
-      size='xs'
-      w={180}
-      placeholder='Play on a map'
-      aria-label='Play on a map'
-      leftSection={<TablerIcon name='map' size={14} />}
-      data={maps}
-      value={null}
-      onChange={(chosen) => chosen && onChoose(chosen)}
-      searchable
-      disabled={disabled}
-      nothingFoundMessage='No such map'
-      data-game-map
-    />
+    <Combobox
+      store={combobox}
+      width={300}
+      position='bottom-end'
+      withinPortal
+      onOptionSubmit={(chosen) => {
+        combobox.closeDropdown();
+        onChoose(chosen);
+      }}
+    >
+      <Combobox.Target withAriaAttributes={false}>
+        <Tooltip label='Play on a map' disabled={combobox.dropdownOpened}>
+          <ActionIcon variant='light' size='input-xs' disabled={disabled} onClick={() => combobox.toggleDropdown()} aria-label='Play on a map' data-game-map>
+            <TablerIcon name='map' size={18} />
+          </ActionIcon>
+        </Tooltip>
+      </Combobox.Target>
+      <Combobox.Dropdown>
+        <Combobox.Search value={filter} onChange={(event) => setFilter(event.currentTarget.value)} placeholder='Play on a map' data-game-map-filter />
+        <Combobox.Options>
+          <ScrollArea.Autosize mah={320} type='scroll'>
+            {shown.length === 0 ? <Combobox.Empty>No such map</Combobox.Empty> : shown.map((name) => (
+              <Combobox.Option value={name} key={name} data-game-map-option={name}>
+                <Group gap={8} wrap='nowrap' justify='space-between'>
+                  <Text size='sm' truncate='end'>{titles?.[name] ?? name}</Text>
+                  {titles?.[name] && <Text size='xs' c='dimmed' ff='monospace' style={{ flex: 'none' }}>{name}</Text>}
+                </Group>
+              </Combobox.Option>
+            ))}
+          </ScrollArea.Autosize>
+        </Combobox.Options>
+      </Combobox.Dropdown>
+    </Combobox>
   );
 }
 
-/** ⋮ with what is done to the game itself: Delete game. */
-function GameMenu({ onDelete }: { onDelete: () => void }) {
+/**
+ * ⋮ with the game's Keys, where its module draws them and a keyboard plays, and what is done to the
+ * game itself: Use this frame as cover, while it runs and its module takes one, and Delete game, for
+ * a game whose files are here.
+ */
+function GameMenu({ onKeys, onCover, onDelete }: { onKeys?: () => void; onCover?: () => void; onDelete?: () => void }) {
   return (
     <Menu position='bottom-end' shadow='md' withinPortal>
       <Menu.Target>
@@ -695,9 +824,21 @@ function GameMenu({ onDelete }: { onDelete: () => void }) {
         </ActionIcon>
       </Menu.Target>
       <Menu.Dropdown>
-        <Menu.Item color='red' leftSection={<TablerIcon name='trash' size={16} />} onClick={onDelete} data-game-delete>
-          Delete game
-        </Menu.Item>
+        {onKeys && (
+          <Menu.Item leftSection={<TablerIcon name='keyboard' size={16} />} onClick={onKeys} data-game-keys>
+            Keys
+          </Menu.Item>
+        )}
+        {onCover && (
+          <Menu.Item leftSection={<TablerIcon name='photo' size={16} />} onClick={onCover} data-game-cover>
+            Use this frame as cover
+          </Menu.Item>
+        )}
+        {onDelete && (
+          <Menu.Item color='red' leftSection={<TablerIcon name='trash' size={16} />} onClick={onDelete} data-game-delete>
+            Delete game
+          </Menu.Item>
+        )}
       </Menu.Dropdown>
     </Menu>
   );
@@ -905,7 +1046,14 @@ function StartDialog({ opened, game, spec, onClose, onStart }: {
       floating
       onSubmit={() => map && onStart(map, maxPlayers, mode)}
     >
-      <Select label='Map' data={maps} value={map} onChange={setMap} searchable allowDeselect={false} />
+      <Select
+        label='Map'
+        data={maps.map((name) => ({ value: name, label: game.mapTitles?.[name] ? `${game.mapTitles[name]} (${name})` : name }))}
+        value={map}
+        onChange={setMap}
+        searchable
+        allowDeselect={false}
+      />
       {spec.modes.length > 1 && <SegmentedControl value={mode} onChange={setMode} data={spec.modes} />}
       <NumberInput
         label='Players'

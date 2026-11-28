@@ -152,7 +152,7 @@ Deno.test('the worker boots the engine, ticks it and hands on its input in order
   scope.send({ type: 'tick', datagrams: [] });
   await settle();
   assertEquals(calls, ['boot 1 1920', 'key 13 true', 'char 65', 'mouse 1 -2', 'button 1 false', 'input {"pad":3}', 'fullscreen true', 'tick']);
-  assertEquals(scope.told.slice(0, 2), [{ type: 'log', line: 'hello' }, { type: 'started' }]);
+  assertEquals(scope.told.slice(0, 2), [{ type: 'log', line: 'hello' }, { type: 'started', fullscreen: true }]);
   // The sound is what the time since the start makes due, a whole number of stereo frames.
   const { sound, ...ticked } = scope.told.at(-1) as Extract<FromEngine, { type: 'ticked' }>;
   assertEquals(ticked, { type: 'ticked', menu: false, fullscreen: false });
@@ -322,7 +322,7 @@ Deno.test('the page starts the worker, ticks it one at a time, plays its sound a
     online: false,
   });
   page.answer({ type: 'log', line: 'booting' });
-  page.answer({ type: 'started' });
+  page.answer({ type: 'started', fullscreen: true });
   const running: RunningGame = await starting;
   assertEquals(logged, ['booting']);
 
@@ -368,8 +368,10 @@ Deno.test('a game that ends throws from its next step: Quit as quitted recognise
     width: 1,
     height: 1,
   });
-  page.answer({ type: 'started' });
+  page.answer({ type: 'started', fullscreen: false });
   const running = await starting;
+  // An engine without a fullscreen of its own leaves it to the page.
+  assertEquals([running.fullscreen, running.setFullscreen], [undefined, undefined]);
   running.step();
   page.answer({ type: 'ended', quit: true });
   const error = assertThrows(() => running.step()) as { name: string; status: number };
@@ -403,7 +405,7 @@ Deno.test("the page carries the game's datagrams both ways through its network",
     online: { network, address: '10.66.0.1' },
   }, { width: 1, height: 1 });
   assertEquals((page.posted[0] as { online: boolean }).online, true);
-  page.answer({ type: 'started' });
+  page.answer({ type: 'started', fullscreen: false });
   const running = await starting;
   page.answer({ type: 'net-open', port: 27960 });
   page.answer({ type: 'net-send', from: 27960, ip: 7, to: 8, data: new Uint8Array([2]) });

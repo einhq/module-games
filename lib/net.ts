@@ -26,7 +26,7 @@ export const MAX_DATAGRAM = 65535;
 const SOCKET_QUEUE = 256;
 
 /** A datagram as an engine sends and reads it. */
-export type Datagram = { from: number; to: number; data: Uint8Array };
+type Datagram = { from: number; to: number; data: Uint8Array };
 
 /** `address`, `a.b.c.d`, as the one number the engines pass it as. */
 export const addressNumber = (address: string): number => address.split('.').reduce((number, part) => number * 256 + Number(part), 0) >>> 0;
@@ -115,7 +115,7 @@ export class Network {
 }
 
 /** What a `Ring` holds before its writer drops what does not fit: a few seconds of every player's datagrams. */
-export const RING_BYTES = 1 << 22;
+const RING_BYTES = 1 << 22;
 
 /**
  * The players' datagrams on their way to the server's worker, in memory both share: the service
@@ -228,7 +228,7 @@ export type RelayPeer = { address: string; seat: string };
  * What the relay tells a player: who plays (`roster`), with the player's own address (`you`) and
  * every player's, theirs too, by address; or that they may not play, and why (`refused`).
  */
-export type RelayControl = { type: 'roster'; you: string; players: RelayPeer[] } | { type: 'refused'; reason: string };
+type RelayControl = { type: 'roster'; you: string; players: RelayPeer[] } | { type: 'refused'; reason: string };
 
 /** The datagram `data` from port `from` to port `to`, framed for a relayed game's link with the address `ip`: whom it is for, or from. */
 export function relayFrame(ip: number, from: number, to: number, data: Uint8Array): Uint8Array {

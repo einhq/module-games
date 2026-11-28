@@ -179,7 +179,7 @@ export function serveEngine<P>(engine: Engine<P>, port: EnginePort = globalThis 
     if (ended) return;
     if (given.sampleRate) clock = new SoundClock(given.sampleRate, performance.now());
     running = true;
-    tell({ type: 'started' });
+    tell({ type: 'started', fullscreen: !!engine.setFullscreen });
   };
 
   const tick = async (datagrams: Delivered[]) => {

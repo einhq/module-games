@@ -98,13 +98,14 @@ export type ToEngine<P = unknown> =
 export type Ticked = { type: 'ticked'; frame?: ImageBitmap; sound?: Int16Array<ArrayBuffer>; menu: boolean; fullscreen: boolean };
 
 /**
- * What the worker tells the page: the engine started; a line the game printed; files of the
+ * What the worker tells the page: the engine started, and whether it keeps a fullscreen setting of its
+ * own (`Engine.setFullscreen`); a line the game printed; files of the
  * player's it wrote, one or a save slot's `folder` with all of its; a socket it opened or closed,
  * and a datagram it sends; a music call; a tick's outcome; or that the game ended, on Quit
  * (`quit`) or with an error; or that it has done all it was asked before `stop` and ends.
  */
 export type FromEngine =
-  | { type: 'started' }
+  | { type: 'started'; fullscreen: boolean }
   | { type: 'log'; line: string }
   | { type: 'wrote'; files: Kept[]; folder?: string }
   | { type: 'net-open'; port: number }

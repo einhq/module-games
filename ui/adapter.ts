@@ -1,3 +1,4 @@
+import type { ComponentType } from 'react';
 import type { GameEntry } from '../lib/api.ts';
 import type { Network } from '../lib/net.ts';
 import type { Kept, MusicSink, Written } from './engine/messages.ts';
@@ -18,8 +19,16 @@ export type GameAdapter<G extends GameEntry = GameEntry> = {
   list(): Promise<G[]>;
   /** Load the game's engine and files and start it. */
   start(options: StartOptions<G>): Promise<RunningGame>;
-  /** The line under the frame, how the game is played: `The mouse looks and fires, WASD moves, …`. */
+  /**
+   * The line under the game's description, how the game is played: `The mouse looks and fires,
+   * WASD moves, …`. Left out while the page shows the keys' panel (`keys`), which says the same.
+   */
   help: string;
+  /**
+   * The game's controller with the player's keys on it, and the module's keys of its own, which the
+   * page shows where a keyboard plays (`GameKeys`). None for a game whose keys `help` says.
+   */
+  keys?: GameKeys<G>;
   /** Whether a click on the game hands it the mouse (the browser's pointer lock), for a game the mouse plays. */
   pointer?: boolean;
   /**
@@ -39,6 +48,25 @@ export type GameAdapter<G extends GameEntry = GameEntry> = {
    */
   frame?: { width: number; height: number };
 };
+
+/**
+ * A game's keys as the page shows them where a keyboard plays: in a panel at the header's top right,
+ * above its buttons, its controller drawn with the player's keys on its buttons, then the module's keys of its
+ * own a row each, then the page's F11 Fullscreen, whose row is the fullscreen button; and in the
+ * dialog Keys under ⋮ opens, where the controller is `editable`. Which keys the player has, and where
+ * they keep them, is the module's.
+ */
+export type GameKeys<G extends GameEntry = GameEntry> = {
+  /** The controller: to look at (`editable` false), or to change the keys in, a click on a button and then a key giving it that key. */
+  Pad: ComponentType<{ game: G; editable: boolean }>;
+  /** Whether `game` has a controller to draw; every game when left out. */
+  has?(game: G): boolean;
+  /** The module's keys of its own, beside the controller's: `{ key: 'F2', icon: 'device-floppy', label: 'Save state' }`. */
+  shortcuts?: Shortcut[];
+};
+
+/** A key of the module's own, a row of the keys' panel: the key, a Tabler icon's name, and what it does. */
+type Shortcut = { key: string; icon: string; label: string };
 
 /** How a game is started. */
 export type StartOptions<G extends GameEntry = GameEntry> = {

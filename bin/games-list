@@ -42,7 +42,7 @@ gamesList.spec = {
   flags: [],
   examples: ['games-list'],
   returns:
-    'The game modules (title, icon, the route a game is played at, its list and fetch commands, its folder, the rules it takes dropped files by, how it plays together), every game each lists (id, module, title, installed or offered, size or download, cover, path, family, maps), installed games first, and what could not be read: a drop-in that is wrong, a list command that failed.',
+    'The game modules (title, icon, the route a game is played at, its list and fetch commands, its folder, the rules it takes dropped files by, how it plays together, how to add its games in Markdown), every game each lists (id, module, title, installed or offered, size or download, cover, path, family, maps), installed games first, and what could not be read: a drop-in that is wrong, a list command that failed.',
 };
 
 export default gamesList;

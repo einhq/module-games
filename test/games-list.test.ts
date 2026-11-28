@@ -2,7 +2,8 @@
  * `games-list` reads every game module's drop-in in /etc/games.d, runs each list command as the
  * caller in JSON mode, and answers the modules, their games (installed first, each with its module)
  * and what could not be read: a drop-in that is wrong, a list command that failed, an entry that is
- * not a game. Without a game module it answers nothing, and says so in text.
+ * not a game; and each module's help, the `help.md` beside its drop-in. Without a game module it
+ * answers nothing, and says so in text.
  */
 import { assertEquals, assertStringIncludes } from '@std/assert';
 import { createTestContext } from '@ein/testing';
@@ -30,6 +31,7 @@ Deno.test({ name: 'games-list', sanitizeResources: false, sanitizeOps: false }, 
       ]);
       await put('/tmp/games/tiles.json', [{ id: 'sky', title: 'Sky Tiles', state: 'installed' }]);
       await put('/etc/games.d/blocks/games.json', { title: 'Blocks', route: '/blocks', list: 'cat /tmp/games/blocks.json', fetch: 'blocks-fetch', folder: '/games/blocks' });
+      await admin.execString('cat > /etc/games.d/blocks/help.md', { stdin: '\nDrop a folder holding `data0.pak`.\n' });
       await put('/etc/games.d/tiles/games.json', { title: 'Tiles', route: '/tiles', list: 'cat /tmp/games/tiles.json', folder: '/games/tiles' });
       await put('/etc/games.d/broken/games.json', { title: 'Broken', route: 'nowhere', list: 'x', folder: '/games/broken' });
       await put('/etc/games.d/silent/games.json', { title: 'Silent', route: '/silent', list: 'cat /tmp/games/missing.json', folder: '/games/silent' });
@@ -42,6 +44,7 @@ Deno.test({ name: 'games-list', sanitizeResources: false, sanitizeOps: false }, 
         'offered',
       ]]);
       assertEquals(catalog.games[0], { id: 'one', title: 'Blocks One', state: 'installed', path: '/games/blocks/one', size: 4096, module: 'blocks' });
+      assertEquals(catalog.modules.map((module) => module.help), ['Drop a folder holding `data0.pak`.', undefined, undefined]);
       assertEquals(catalog.problems.length, 3);
       assertStringIncludes(catalog.problems[0], 'broken: route is a path');
       assertStringIncludes(catalog.problems.join('\n'), 'blocks: a game has no id');

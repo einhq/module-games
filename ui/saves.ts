@@ -73,6 +73,9 @@ export function keeper(folder: string, kept: NonNullable<GameAdapter['kept']>, o
       if (name.includes('/')) await execCommand(`mkdir -p ${shq(path.slice(0, path.lastIndexOf('/')))}`);
       // PUT stores the body at the path as it is, binary or not, making the file or replacing it.
       const response = await fetch(fileUrl(path), { method: 'PUT', body: data, keepalive: data.length <= KEEPALIVE_MAX });
+      // Read to its end: until then the browser counts a keepalive write as still in flight, and
+      // the writes before it would take up its 64 KiB.
+      await response.arrayBuffer();
       if (!response.ok) throw new Error(`${name}: ${response.status} ${response.statusText}`);
     }
   };

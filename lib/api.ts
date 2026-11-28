@@ -28,6 +28,12 @@ export type GameEntry = {
   /** Its picture, at the game's own shape: a path in EiN's tree, or a `data:` URL. */
   cover?: string;
   /**
+   * An installed game: where a picture of it taken on its page goes, a PNG in EiN's tree its module
+   * reads its `cover` from from then on. The page offers to take the frame on the screen as its
+   * picture only when the module says where it goes.
+   */
+  coverPath?: string;
+  /**
    * An installed game: where it is, its folder or its file. Deleting the game removes it, and a
    * dropped file a game takes (a map) goes into it.
    */
@@ -40,6 +46,8 @@ export type GameEntry = {
   family?: string;
   /** An installed game's maps by name (`level1`, `arena3`): what a game is hosted on, or started on. */
   maps?: string[];
+  /** The titles of its maps the game itself shows, by the maps' names (`e1m1`: `The Slipgate Complex`): what the page lists beside the names. */
+  mapTitles?: Record<string, string>;
   /** Whether it can be hosted for others to join: the module plays together, and the game has maps. */
   hostable?: boolean;
   /** A game that reads nothing but its own files, as a shareware episode does: dropped files are never put into it. */
@@ -109,8 +117,13 @@ type GamesDropIn = {
   multiplayer?: MultiplayerSpec;
 };
 
-/** A game module as `games-list` answers it: its drop-in, by the module's name. */
-export type GameModule = GamesDropIn & { name: string };
+/**
+ * A game module as `games-list` answers it: its drop-in, by the module's name, and how to add its
+ * games, the Markdown of `etc/games.d/help.md` beside its drop-in when it has one: which files a
+ * game is, how its folder is laid out, where its music goes and in which format. The Games page's
+ * help shows it under the module's title and its `folder`, so it has no title of its own, and its headings start at `####`.
+ */
+export type GameModule = GamesDropIn & { name: string; help?: string };
 
 /** A game on the Games page: the entry and the module it is from. */
 export type CatalogGame = GameEntry & { module: string };
@@ -179,3 +192,6 @@ export type Seat = {
  * URI-encoded, which tells the guest's page which of its own games to play.
  */
 export type Invite = Seat & { link: string; expires: string };
+
+/** What `games-folders` did with a game module's folder: gave it an empty `processing` attribute (`kept`), found it had one (`already`), or found no folder (`missing`). */
+export type FolderKept = { module: string; folder: string; outcome: 'kept' | 'already' | 'missing' };

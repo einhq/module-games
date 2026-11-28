@@ -13,6 +13,9 @@ const DROP_INS = '/etc/games.d';
 /** The name of a module's drop-in in its folder. */
 const DROP_IN = 'games.json';
 
+/** How to add a module's games, Markdown beside its drop-in. */
+const HELP = 'help.md';
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
@@ -126,6 +129,16 @@ export function readDropIn(module: string, json: unknown): GameModule | string {
   return found;
 }
 
+/** The text of the file at `path`. */
+const readText = async (cmd: Command, path: string): Promise<string> => {
+  const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'r' });
+  try {
+    return await new Response(handle.readable).text();
+  } finally {
+    await handle.close();
+  }
+};
+
 /** The game modules installed, in the order of their names, and what in their drop-ins could not be read. */
 export async function readModules(cmd: Command): Promise<{ modules: GameModule[]; problems: string[] }> {
   const modules: GameModule[] = [];
@@ -135,20 +148,21 @@ export async function readModules(cmd: Command): Promise<{ modules: GameModule[]
   for (const name of names) {
     let json: unknown;
     try {
-      const handle = await cmd.sys.vfs.open(cmd.access, `${DROP_INS}/${name}/${DROP_IN}`, { mode: 'r' });
-      try {
-        json = JSON.parse(await new Response(handle.readable).text());
-      } finally {
-        await handle.close();
-      }
+      json = JSON.parse(await readText(cmd, `${DROP_INS}/${name}/${DROP_IN}`));
     } catch (error) {
       // A folder without a drop-in in it is no game module; one that is not JSON is its module's to fix.
       if (error instanceof SyntaxError) problems.push(`${name}: ${DROP_IN} is not JSON: ${error.message}`);
       continue;
     }
     const module = readDropIn(name, json);
-    if (typeof module === 'string') problems.push(`${name}: ${module}`);
-    else modules.push(module);
+    if (typeof module === 'string') {
+      problems.push(`${name}: ${module}`);
+      continue;
+    }
+    // A module without help says nothing on how to add its games.
+    const help = (await readText(cmd, `${DROP_INS}/${name}/${HELP}`).catch(() => '')).trim();
+    if (help !== '') module.help = help;
+    modules.push(module);
   }
   return { modules, problems };
 }
@@ -161,7 +175,7 @@ export function readEntry(raw: unknown): GameEntry | string {
   if (!isText(title)) return `${id}: title is missing`;
   if (state !== 'installed' && state !== 'offered') return `${id}: state is installed or offered`;
   const entry: GameEntry = { id, title, state };
-  for (const key of ['detail', 'description', 'about', 'cover', 'path', 'family'] as const) {
+  for (const key of ['detail', 'description', 'about', 'cover', 'coverPath', 'path', 'family'] as const) {
     if (isText(raw[key])) entry[key] = raw[key];
   }
   for (const key of ['download', 'size'] as const) {

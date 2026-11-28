@@ -64,6 +64,10 @@ Deno.test("an entry keeps what a GameEntry holds, of the right kinds, and nothin
     readEntry({ id: 'one', title: 'Game One', state: 'installed', size: 1024, cover: 'data:image/png;base64,AA==', maps: ['start', 'end'], paks: ['x'], hostable: 'yes' }),
     { id: 'one', title: 'Game One', state: 'installed', size: 1024, cover: 'data:image/png;base64,AA==', maps: ['start', 'end'] },
   );
+  assertEquals(
+    readEntry({ id: 'two', title: 'Game Two', state: 'installed', cover: '/games/blocks/images/two.png', coverPath: '/games/blocks/images/two.png' }),
+    { id: 'two', title: 'Game Two', state: 'installed', cover: '/games/blocks/images/two.png', coverPath: '/games/blocks/images/two.png' },
+  );
   assertEquals(readEntry({ title: 'Game One', state: 'installed' }), 'a game has no id');
   assertEquals(readEntry({ id: 'one', title: 'Game One', state: 'broken' }), 'one: state is installed or offered');
 });

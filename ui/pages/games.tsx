@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Center, getDefaultZIndex, Group, Loader, Portal, Radio, Stack, Text, Title } from '@mantine/core';
+import { Badge, Box, Button, Center, Code, Divider, getDefaultZIndex, Group, Loader, Paper, Portal, Radio, Stack, Text, Title } from '@mantine/core';
 import { useSignals } from '@preact/signals-react/runtime';
 import {
   CardGrid,
@@ -10,13 +10,14 @@ import {
   HeaderFilterBar,
   HeaderStats,
   ListFilterInput,
+  Markdown,
   PageLoader,
   TablerIcon,
 } from '@ein/ui/components';
 import { useCommand, useUrlParam } from '@ein/ui/hooks';
 import { countOf, fileUrl, formatBytes, matchesText, shq } from '@ein/ui/lib';
 import { addToQueue, currentUser, execCommand, notify, readDroppedFiles, uploadBatchDone, uploadReading } from '@ein/ui/signals';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { CatalogGame, GameModule, GamesCatalog } from '../../lib/api.ts';
 import {
@@ -38,10 +39,10 @@ import {
 export const handle = { fullBleed: true };
 
 /** The icon a game without a cover stands with: its module's, a Tabler icon's name or a picture in EiN's tree. */
-function ModuleIcon({ module }: { module?: GameModule }) {
+function ModuleIcon({ module, size = 40 }: { module?: GameModule; size?: number }) {
   const icon = module?.icon;
   // A picture in EiN's tree is drawn as a mask in the text's colour, as the sidebar draws one.
-  return <TablerIcon name={icon ?? 'device-gamepad-2'} size={40} />;
+  return <TablerIcon name={icon ?? 'device-gamepad-2'} size={size} />;
 }
 
 /** A game's cover as an image's source: a `data:` URL as it is, a path in EiN's tree as its file. */
@@ -56,6 +57,9 @@ type Question = { group: DropGroup<File>; matched: boolean; choices: Choice[]; p
 /** The chooser's answer that uploads a thing nowhere. */
 const LEAVE_OUT = 'none';
 
+/** An `<input>` that picks a folder, with everything in it, rather than files. */
+const FOLDER_INPUT = { webkitdirectory: '' } as ComponentProps<'input'>;
+
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes('Files') ?? false;
 
 /**
@@ -63,7 +67,9 @@ const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.in
  * opening the page its module plays it on; then the games offered free, which an administrator
  * fetches. Files and folders dropped anywhere on the page are tried against every module's rules
  * (`drops.ts`) and uploaded where the one that holds puts them; when several could take one, or
- * none recognises it, a dialog asks where it goes. Nothing dropped starts by itself.
+ * none recognises it, a dialog asks where it goes. **Upload files** and **Upload folder** pick files
+ * or a folder that go the same way. Nothing dropped starts by itself. The header's ?
+ * says how each module wants its games put together before they are dropped (`GamesHelp`).
  */
 export default function GamesPage() {
   useSignals();
@@ -98,7 +104,17 @@ export default function GamesPage() {
     }
   }, [moduleOf, catalog.refetch]);
 
-  const { dragging, question, setQuestion, place } = useGameDrops(catalog.data, catalog.refetch);
+  const { dragging, question, setQuestion, place, dropped } = useGameDrops(catalog.data, catalog.refetch);
+  const [helping, setHelping] = useState(false);
+  const pickFiles = useRef<HTMLInputElement>(null);
+  const pickFolder = useRef<HTMLInputElement>(null);
+  const picked = (input: HTMLInputElement) => {
+    void dropped([...input.files ?? []]);
+    // The same files picked again are a change too.
+    input.value = '';
+  };
+  const upload = () => pickFiles.current?.click();
+  const uploadFolder = () => pickFolder.current?.click();
 
   return (
     <Box>
@@ -115,6 +131,15 @@ export default function GamesPage() {
           />
         )}
         controls={anyGames ? <HeaderFilterBar input={<ListFilterInput value={text} onChange={setText} what='games' />}>{null}</HeaderFilterBar> : undefined}
+        actions={modules.length > 0
+          ? {
+            items: [
+              { label: 'Upload files', icon: 'upload', lead: true, onClick: upload },
+              { label: 'Upload folder', icon: 'folder-up', lead: true, onClick: uploadFolder },
+              { label: 'How to add games', icon: 'question-mark', button: true, iconOnly: true, stays: true, onClick: () => setHelping(true) },
+            ],
+          }
+          : undefined}
       />
 
       <Box px='md' py='lg'>
@@ -150,7 +175,18 @@ export default function GamesPage() {
               )}
               {!anyGames || (installed.length === 0 && !text.trim())
                 ? (
-                  <EmptyState title='No games yet'>
+                  <EmptyState
+                    title='No games yet'
+                    actions={
+                      <>
+                        <Button leftSection={<TablerIcon name='upload' size={16} />} onClick={upload}>Upload files</Button>
+                        <Button leftSection={<TablerIcon name='folder-up' size={16} />} onClick={uploadFolder}>Upload folder</Button>
+                        <Button variant='default' leftSection={<TablerIcon name='question-mark' size={16} />} onClick={() => setHelping(true)}>
+                          How to add games
+                        </Button>
+                      </>
+                    }
+                  >
                     {offered.length > 0 ? 'Download one of the free games below, or drop' : 'Drop'} a game's files or folder anywhere on this page to add it.
                   </EmptyState>
                 )
@@ -213,6 +249,9 @@ export default function GamesPage() {
 
       <DropOverlay dragging={dragging} />
       <DropQuestion question={question} onChange={setQuestion} onPlace={place} />
+      <GamesHelp opened={helping} onClose={() => setHelping(false)} modules={modules} />
+      <input ref={pickFiles} type='file' multiple hidden onChange={(event) => picked(event.currentTarget)} />
+      <input ref={pickFolder} type='file' hidden {...FOLDER_INPUT} onChange={(event) => picked(event.currentTarget)} />
     </Box>
   );
 }
@@ -319,7 +358,7 @@ function useGameDrops(catalog: GamesCatalog | null, refresh: () => Promise<void>
     setQuestion(null);
   }, [upload]);
 
-  return { dragging: depth > 0, question, setQuestion, place };
+  return { dragging: depth > 0, question, setQuestion, place, dropped };
 }
 
 /** Over the page while files are dragged over it, or a drop is being read. */
@@ -383,6 +422,63 @@ function DropQuestion(
         <Button variant='default' onClick={() => onChange(null)}>Cancel</Button>
         <Button disabled={items.every((item) => item.picked === null || item.picked === LEAVE_OUT)} onClick={() => onPlace(question)}>Upload</Button>
       </DialogActions>
+    </Dialog>
+  );
+}
+
+/**
+ * The colours of the help's cards, in turn: those the dialog's `mixed` field runs through, in its
+ * order (`HatField`), so the cards follow its header.
+ */
+const HELP_COLORS = ['blue', 'grape', 'teal', 'cyan', 'green', 'pink'] as const;
+
+/**
+ * How games are added: dropped on the page, and what each installed game module wants dropped, a
+ * card each, tinted in turn (`HELP_COLORS`): its icon, title and the folder its games are in, over the help its drop-in has beside
+ * it (`GameModule.help`), its examples of folders as they are dropped.
+ */
+function GamesHelp({ opened, onClose, modules }: { opened: boolean; onClose: () => void; modules: GameModule[] }) {
+  return (
+    <Dialog opened={opened} onClose={onClose} title='How to add games' icon='question-mark' pattern='mixed' size='lg' ground='base'>
+      <Stack gap='md' data-games-help>
+        <Text size='sm'>
+          Drop a game's folder or files anywhere on the Games page, or pick them with Upload files or Upload folder. When more than one game could take something, or none
+          recognises it, you choose where it goes.
+        </Text>
+        {modules.map((module, index) => {
+          const color = HELP_COLORS[index % HELP_COLORS.length];
+          return (
+            <Paper
+              key={module.name}
+              radius='md'
+              p='md'
+              bg={`var(--mantine-color-${color}-light)`}
+              style={{ border: `1px solid var(--mantine-color-${color}-outline)` }}
+              data-games-help-module={module.name}
+            >
+              <Group gap='sm' wrap='nowrap'>
+                <Box c={`var(--mantine-color-${color}-light-color)`} style={{ display: 'flex' }}>
+                  <ModuleIcon module={module} size={32} />
+                </Box>
+                <Stack gap={0}>
+                  <Title order={3} size='h2'>{module.title}</Title>
+                  <Text size='xs' c='dimmed'>
+                    Goes into <Code>{module.folder}</Code>
+                  </Text>
+                </Stack>
+              </Group>
+              <Divider my='sm' color={`var(--mantine-color-${color}-outline)`} />
+              {module.help
+                ? (
+                  <Box fz='sm'>
+                    <Markdown content={module.help} />
+                  </Box>
+                )
+                : <Text size='sm' c='dimmed' fs='italic'>The module says no more on how its games are added.</Text>}
+            </Paper>
+          );
+        })}
+      </Stack>
     </Dialog>
   );
 }
