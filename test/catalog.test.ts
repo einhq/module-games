@@ -57,6 +57,8 @@ Deno.test('a drop-in with a part wrong is said, not read', () => {
   assertEquals(rule({ contains: 'a/b' }), "drops[0]: contains is a file's name");
   assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, transport: 'udp' } }), 'multiplayer: transport is server or relay');
   assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, defaultPlayers: 9 } }), 'multiplayer: defaultPlayers is a whole number from 2 to maxPlayers');
+  assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, transport: 'server', watchers: 2 } }), 'multiplayer: watchers is a whole number, for a relayed game');
+  assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, watchers: -1 } }), 'multiplayer: watchers is a whole number, for a relayed game');
 });
 
 Deno.test("an entry keeps what a GameEntry holds, of the right kinds, and nothing of the module's own", () => {

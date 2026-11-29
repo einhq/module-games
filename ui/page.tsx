@@ -3,53 +3,76 @@ import {
   Box,
   Button,
   Combobox,
-  CopyButton,
   Group,
   Loader,
   Menu,
   NumberInput,
   Paper,
+  Progress,
   ScrollArea,
   SegmentedControl,
   Select,
   Stack,
   Text,
-  TextInput,
   Tooltip,
   UnstyledButton,
   useCombobox,
 } from '@mantine/core';
-import { Dialog, DialogActions, EntityDetailHeader, HeaderTrail, TablerIcon } from '@ein/ui/components';
-import { usePhone, usePolledCommand } from '@ein/ui/hooks';
-import { fileUrl, formatBytes, formatDateTime, shq } from '@ein/ui/lib';
-import { currentUser, execCommand, notify } from '@ein/ui/signals';
+import { Dialog, DialogActions, EntityDetailHeader, HeaderTrail, ShareButton, TablerIcon } from '@ein/ui/components';
+import { usePhone, usePolledCommand, useWakeLock } from '@ein/ui/hooks';
+import { fileUrl, formatBytes, shq } from '@ein/ui/lib';
+import { currentUser, execCommand, heldLinks, notify } from '@ein/ui/signals';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
-import type { GameEntry, GameModule, GamesCatalog, Invite, MultiplayerSpec, Seat, ServerInfo } from '../lib/api.ts';
-import { type GameAdapter, quitted, type RunningGame, type Sound } from './adapter.ts';
+import type { GameEntry, GameModule, GamesCatalog, MultiplayerSpec, ServerInfo } from '../lib/api.ts';
+import { type GameAdapter, type Progress as StartProgress, quitted, type RunningGame, type Sound } from './adapter.ts';
 import { useGameInput } from './input.ts';
 import { KEYS_PANEL_MAX, KEYS_PANEL_MIN, KEYS_PANEL_MIN_HEADER, KeysDialog, KeysPanel, useKeyboard, useWidth } from './keys.tsx';
-import { useGameLoop } from './loop.ts';
-import {
-  acceptInvitation,
-  checkInvitation,
-  hostServer,
-  type InvitedGame,
-  invitedGame,
-  inviteToServer,
-  type Joined,
-  joinServer,
-  type Link,
-  openLink,
-  SERVERS_COMMAND,
-  stopServer,
-} from './multiplayer.ts';
-import { DEFAULT_FRAME, describe, firstMap, type FrameSize, frameWidth, gamePath, LOG_TAIL, pixelated, playedWith, serverLine, stopGame } from './play.ts';
-import { keeper, loadKept, savesFolder } from './saves.ts';
+import { useGameElement, useGameLoop } from './loop.ts';
+import { SERVER_ADDRESS } from '@games/net';
+import { hostServer, type Link, openRelay, RelayLobby, serversCommand, ServersNetwork, stopServer } from './multiplayer.ts';
+import { DEFAULT_FRAME, describe, fetchable, fetchCommand, firstMap, type FrameSize, frameWidth, gamesOf, LOG_TAIL, pixelated, serverLine, stopGame } from './play.ts';
+import { gamesListOf } from './shelf.ts';
+import { useKept } from './kept.ts';
 import { openSound } from './sound.ts';
+import { laidOut, shown } from './layout.ts';
+import { TouchEditor, useTouchLayout } from './touch-layout.tsx';
+import { landscapeFullscreen, TouchSides, useHeldUpright, useLandscape, useTouchScreen, useTurned } from './touch.tsx';
+
+/** How long after leaving fullscreen the screen's turns are the browser letting go of landscape, not the player turning it. */
+const LET_GO_MS = 1000;
 
 /** The narrowest header whose buttons stand at its right, beside the title rather than under it. */
 const ASIDE_MIN_HEADER = 900;
+
+/** The room above and below what stands at the header's right: the keys' panel and the buttons. */
+const SIDE_INSET = 16;
+
+/**
+ * What stands at the header's right, measured: its width, and the height it needs, its keys' panel
+ * and its buttons one above the other with the gap between, so the header is made at least as high
+ * and its buttons stay inside it, whatever the module's panel is. Measured again when `content`
+ * changes, which the panel's coming or going does.
+ */
+function useSide(content: unknown): [(node: HTMLElement | null) => void, number, number] {
+  const [node, setNode] = useState<HTMLElement | null>(null);
+  const [size, setSize] = useState({ width: 0, needed: 0 });
+  useEffect(() => {
+    if (!node) return setSize({ width: 0, needed: 0 });
+    const measure = () => {
+      const children = [...node.children] as HTMLElement[];
+      const gap = parseFloat(getComputedStyle(node).rowGap) || 0;
+      const needed = children.reduce((sum, child) => sum + child.offsetHeight, 0) + gap * Math.max(0, children.length - 1);
+      setSize({ width: node.clientWidth, needed: Math.ceil(needed) });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    for (const child of node.children) observer.observe(child);
+    measure();
+    return () => observer.disconnect();
+  }, [node, content]);
+  return [setNode, size.width, size.needed];
+}
 /**
  * The route handle of a game's page, which the game module's route file exports as its own
  * (`export { gamePageHandle as handle } from '@games/page'`): drawn edge to edge, a dialog of it in
@@ -61,20 +84,14 @@ export const gamePageHandle = { fullBleed: true, pattern: 'mixed' };
 type State =
   | { kind: 'idle' }
   | { kind: 'loading'; online: boolean }
-  | { kind: 'running'; running: RunningGame; seat?: Seat }
+  | { kind: 'running'; running: RunningGame; server?: ServerInfo }
   | { kind: 'error'; message: string };
-
-/** A game on another EiN, which an invitation's link opens: played with this game, from its host, once Play is clicked. */
-type Remote = { link: string; invited: InvitedGame; host: string };
 
 /** Something that cannot be taken back, asked for first: what the confirmation says, and what doing it runs. */
 type Confirmation = { title: string; icon: string; text: string; action: string; run: () => Promise<void> };
 
-/** How a game is started from the page: alone, or in the seat `sit` takes on a server, whose game ending under the player `onEnded` hears; on `map`. */
-type Play = { sit?: () => Promise<Joined>; onEnded?: () => void; map?: string };
-
-/** What another game's page is handed in its location's state when an invitation is played with that game: the link, to connect with there. */
-type Handed = { invitation?: string };
+/** How a game is started from the page: alone, or on the hosted game `join`; on `map`. */
+type Play = { join?: ServerInfo; map?: string };
 
 /** The command that answers every game module and its games. */
 const CATALOG_COMMAND = 'games-list';
@@ -126,8 +143,9 @@ export function GamePage<G extends GameEntry>({ adapter }: { adapter: GameAdapte
  * The game `id` of `adapter`'s module. The header has the trail back to Games, the game's picture,
  * its title and description and how it is played at its foot, and at its bottom right its controls:
  * playing together, Play on a map, mute,
- * fullscreen, and ⋮ with Keys, Use this frame as cover, while the game runs and its module says where
- * a picture of it goes (`GameEntry.coverPath`), and Delete game. Where a keyboard plays a game whose
+ * fullscreen, and ⋮ with Keys, Share, for a game at a path in its module's folder, Use
+ * this frame as cover, while the game runs and its module says where a picture of it goes
+ * (`GameEntry.coverPath`), and Delete game. Where a keyboard plays a game whose
  * module draws its keys (`adapter.keys`), a wide header has them in a panel above the controls, whose F11
  * row is the fullscreen button then, and Keys opens a dialog to change them in. Until the game runs, and after it ends, its cover stands
  * dimmed in the frame behind the play button. A
@@ -137,79 +155,113 @@ export function GamePage<G extends GameEntry>({ adapter }: { adapter: GameAdapte
  * the game's own menu, F11 and the header's button (`useGameInput`). A
  * game an administrator may download, not here yet, says what it is and offers Download in Play's place.
  *
- * The player's files of the game are kept in their home (`savesFolder`): read before the game
- * starts, and written as the game writes them. Without an account nothing is kept.
+ * The player's files of the game are kept in their home (`savesFolder`): read as the page shows the
+ * game and again as it starts, and written as the game writes them and as the Keys dialog changes a
+ * key (`useKept`); the keys' drawing shows the player's keys from them. Without an account nothing
+ * is kept past the page.
  *
- * Playing together is in the header, for a game its module hosts: Start server has EiN run a server
- * of the game, Invite gives a link to it for someone on another EiN, and Connect takes such a link
- * from another EiN. Play then enters the game on that server, else plays alone.
+ * Share makes a share link to the game's folder, which opens this page for someone without an
+ * account: they play the game alone, or on a server of it, under the name they give in the game, and
+ * nothing of theirs is kept. Playing together is in the header, for a game its module hosts: Start
+ * server has EiN run a server of the game, for an account. Play starts the game alone, whose own
+ * menus find the servers; while one runs, a button at the frame's foot joins it at once.
  */
 function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G>; id: string }) {
   const phone = usePhone();
   const navigate = useNavigate();
   const location = useLocation();
+  // The Games page this game was opened from, narrowed as it was.
+  const gamesList = gamesListOf(location.state);
   const frame = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  // Where a game that shows its frames itself (`RunningGame.element`) has its element.
+  const holder = useRef<HTMLDivElement>(null);
   const engine = useRef<RunningGame | null>(null);
   const sound = useRef<Sound | null>(null);
-  // The connection to the server, while the game is played on one.
+  // The connection to the relay, while a relayed game is played, and the network of the game's
+  // servers, while a game played against servers runs.
   const link = useRef<Link | null>(null);
+  const lan = useRef<ServersNetwork | null>(null);
+  // The games hosted of a relayed game, which its own menus join while it runs.
+  const lobby = useRef<RelayLobby | null>(null);
+  // The servers of the game running now, as last asked for: what a game's network starts with.
+  const hostedNow = useRef<ServerInfo[]>([]);
   const log = useRef<string[]>([]);
   const [games, setGames] = useState<G[] | null>(null);
   const [listError, setListError] = useState<string>();
   const [catalog, setCatalog] = useState<GamesCatalog | null>(null);
   const [state, setState] = useState<State>({ kind: 'idle' });
+  // What the game says while it starts, and whether it has drawn its first frame: until then the
+  // spinner stays over the frame, with what it says under it.
+  const [progress, setProgress] = useState<StartProgress>();
+  const [drawnFirst, setDrawnFirst] = useState(false);
+  // What the running game says of itself, such as who plays which controller.
+  const [status, setStatus] = useState('');
   const [muted, setMuted] = useState(() => remembered(MUTED_KEY) === '1');
+  // Paused: the game stands still, its sound with it, until Play goes on with it.
+  const [paused, setPaused] = useState(false);
 
   const game = games?.find((each) => each.id === id);
   const installed = game?.state === 'installed';
+  // A game played on a touch screen, which is shown fullscreen in landscape, and its module's controls for it (`adapter.touch`).
+  const handheld = useTouchScreen() && !!game;
+  const touch = adapter.touch && game && handheld && (adapter.touch.has?.(game) ?? true) ? adapter.touch : undefined;
   // The module's drop-in, for how its games are fetched and played together.
   const module: GameModule | undefined = catalog?.modules.find((each) => each.name === adapter.module);
   const spec = installed && game.hostable ? module?.multiplayer : undefined;
   const user = currentUser.value;
+  // The player's saves and settings of the game, which the keys' drawing shows their keys from.
+  const runningNow = useCallback(() => engine.current, []);
+  const kept = useKept(adapter, game, user?.username, runningNow, failed('The game was not saved'));
+  // Someone without an account who opened a share link to the game: its folder, which is all of the
+  // module's they read, so the game is listed from it alone.
+  const shared = user ? undefined : heldLinks.value[0]?.path;
 
   const refresh = useCallback(() => {
-    adapter.list().then((found) => {
+    gamesOf<G>(adapter.module, shared).then((found) => {
       setGames(found);
       setListError(undefined);
     }, (error) => setListError(messageOf(error)));
     // Without the catalog the game is still played, alone, and nothing is fetched.
     execCommand<GamesCatalog>(CATALOG_COMMAND).then(setCatalog, () => setCatalog({ modules: [], games: [], problems: [] }));
-  }, [adapter]);
+  }, [adapter, shared]);
   useEffect(refresh, [refresh]);
 
   const [fetching, setFetching] = useState(false);
   const fetchGame = useCallback(async () => {
-    if (!game || !module?.fetch) return;
+    if (!game || !fetchable(module, game.id)) return;
     setFetching(true);
     try {
-      await execCommand(`${module.fetch} ${shq(game.id)}`);
+      await execCommand(fetchCommand(adapter.module, game.id));
     } catch (error) {
       failed(`${game.title} was not downloaded`)(error);
     } finally {
       setFetching(false);
       refresh();
     }
-  }, [game, module?.fetch, refresh]);
+  }, [adapter.module, game, module, refresh]);
 
   // Done with the game: `ended` when it has ended itself, Quit included, and wrote its settings
   // then if it could. Otherwise the player's settings are kept as Quit keeps them, while the game is
   // still there to write them; and a server is told the player has gone, before the connection to it
   // closes. The game hears last that it is stopped.
   const stop = useCallback((ended = false) => {
-    const running = engine.current;
+    const playing = engine.current;
     engine.current = null;
     if (!ended) {
       try {
-        running?.keep?.();
-        if (link.current) running?.disconnect?.();
+        playing?.keep?.();
+        if (link.current || lan.current) playing?.disconnect?.();
       } catch {
         // A game that already ended wrote them when it did.
       }
     }
-    stopGame(running);
+    stopGame(playing);
     link.current?.close();
     link.current = null;
+    lan.current?.close();
+    lan.current = null;
+    lobby.current = null;
     sound.current?.close();
     sound.current = null;
     if (frame.current && document.pointerLockElement === frame.current) document.exitPointerLock();
@@ -222,7 +274,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     const onHide = (event: PageTransitionEvent) => {
       try {
         engine.current?.keep?.();
-        if (link.current && !event.persisted) engine.current?.disconnect?.();
+        if ((link.current || lan.current) && !event.persisted) engine.current?.disconnect?.();
       } catch {
         // A game that already ended wrote them when it did.
       }
@@ -232,11 +284,18 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   }, []);
 
   const transport = module?.multiplayer?.transport ?? 'server';
-  const play = useCallback(async ({ sit, onEnded, map }: Play = {}) => {
+  const play = useCallback(async ({ join, map }: Play = {}) => {
     if (!game || game.state !== 'installed') return;
+    // On a touch screen the game is shown fullscreen in landscape, asked for in the tap, before anything is awaited.
+    // Refused, the game waits paused for a tap on Play, in which the browser lets it.
+    if (handheld && frame.current) landscapeFullscreen(frame.current, () => setPaused(true));
+    setPaused(false);
     stop();
     log.current = [];
-    setState({ kind: 'loading', online: !!sit });
+    setState({ kind: 'loading', online: !!join });
+    setProgress(undefined);
+    setStatus('');
+    setDrawnFirst(false);
     frame.current?.focus();
     // Opened in the click, before anything is awaited: a browser lets a page make sound only then.
     const audio = openSound();
@@ -246,60 +305,92 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       // Someone signed in plays with their saves and settings of this game; without an account they
       // last as long as the page.
       const username = currentUser.value?.username;
-      const folder = username && adapter.kept ? savesFolder(username, adapter.module, game.id) : undefined;
-      const kept = folder && adapter.kept ? await loadKept(folder, adapter.kept) : [];
-      const joined = sit ? await sit() : undefined;
-      const seat = joined && { ...joined.seat, title: game.title };
-      const online = joined && seat ? await openLink(seat, transport, joined.open) : undefined;
+      const files = await kept.load();
+      // A relayed game is played over its one link; a game played against servers is on the network of
+      // all the game's servers, which its own menus find and join, joining `join` from the start.
+      const relayed = join && transport === 'relay' ? await openRelay(join) : undefined;
+      const servers = spec && transport === 'server' ? new ServersNetwork() : undefined;
+      servers?.update(hostedNow.current);
+      const at = join && servers?.addressOf(join.id);
+      const online = relayed && join
+        ? { network: relayed.network, address: SERVER_ADDRESS, server: join }
+        : servers && at && join
+        ? { network: servers.network, address: at, server: join }
+        : undefined;
       // Another start, or leaving, while this one waited.
       if (sound.current !== audio) {
-        online?.close();
+        relayed?.close();
+        servers?.close();
         return;
       }
-      link.current = online ?? null;
-      const running = await adapter.start({
+      // The hosted game a relayed game plays in, from the start or as its own menus join one, is
+      // shown in the header; when its relay stops, or the connection to it breaks, the game has
+      // nobody to play with. A game played against servers hears it from its server, as it would
+      // over a network.
+      const played = (playing?: Link, server?: ServerInfo) => {
+        link.current = playing ?? null;
+        setState((now) => {
+          if (now.kind !== 'running') return now;
+          const { server: _, ...rest } = now;
+          return server ? { ...rest, server } : rest;
+        });
+        void playing?.ended.then((reason) => {
+          if (link.current !== playing) return;
+          stop();
+          setState({ kind: 'error', message: `The game on the server ${server?.id} ended: ${reason}` });
+        });
+      };
+      const relay = transport === 'relay' && (spec || relayed) ? new RelayLobby(played, hostedNow.current) : undefined;
+      link.current = null;
+      if (relayed && join) relay?.adopt(relayed, join);
+      lobby.current = relay ?? null;
+      lan.current = servers ?? null;
+      const started = await adapter.start({
         game,
         sound: audio,
-        kept,
-        ...(folder && adapter.kept ? { onKeep: keeper(folder, adapter.kept, failed('The game was not saved')) } : {}),
+        kept: files,
+        onKeep: kept.onKeep,
         // Someone without a name of their own in the game plays under their account's.
         ...(username ? { name: username } : {}),
         ...(map ? { map } : {}),
-        ...(online && seat ? { online: { network: online.network, address: seat.address } } : {}),
+        ...(online ? { online } : {}),
+        ...(servers ? { servers: servers.network } : {}),
+        ...(relay ? { lobby: relay } : {}),
+        onProgress: setProgress,
+        onStatus: setStatus,
         log: (line) => {
           log.current = [...log.current.slice(-(LOG_TAIL - 1)), line];
           console.info(`[${adapter.module}] ${line}`);
         },
       });
       if (sound.current !== audio) {
-        stopGame(running);
+        stopGame(started);
         return;
       }
-      engine.current = running;
-      setState({ kind: 'running', running, ...(seat ? { seat } : {}) });
+      engine.current = started;
+      setState({ kind: 'running', running: started, ...(join && online ? { server: join } : {}) });
       frame.current?.focus();
-      // The server stopped, or the connection to it broke: the game has nobody to play with.
-      void online?.ended.then((reason) => {
-        if (link.current !== online) return;
-        stop();
-        onEnded?.();
-        setState({ kind: 'error', message: `The game on the server ${seat?.server} ended: ${reason}` });
-      });
     } catch (error) {
       if (sound.current !== audio) return;
       stop();
       setState({ kind: 'error', message: describe(error, log.current) });
     }
-  }, [adapter, game, muted, stop, transport]);
+  }, [adapter, game, handheld, kept.load, kept.onKeep, muted, spec, stop, transport]);
 
   // The frame the game draws, and the shape it is shown at: the adapter's when it gives one, which
   // holds whatever size the game draws at (a game whose pixels are not square), else each frame's
   // own while the game runs, and the first shape before and after, which the cover is drawn at. How
   // many of the screen's pixels it is shown across says whether its pixels stay square.
   const running = state.kind === 'running' ? state.running : null;
+  useEffect(() => {
+    if (!running || drawnFirst) return;
+    const watch = setInterval(() => running.frames() > 0 && setDrawnFirst(true), 200);
+    return () => clearInterval(watch);
+  }, [running, drawnFirst]);
+  const waiting = !!running && !drawnFirst;
   const [drawn, setDrawn] = useState<FrameSize>(adapter.frame ?? DEFAULT_FRAME);
   const shape = adapter.frame ?? (running ? drawn : DEFAULT_FRAME);
-  useGameLoop(running, canvas, (error) => {
+  useGameLoop(paused ? null : running, canvas, (error) => {
     // A game stopped before the loop let go of it is not the game on the page.
     if (engine.current !== running) return;
     // The game has ended: it wrote its settings itself on Quit, and can write nothing after an error.
@@ -307,13 +398,73 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     // Quit from the game's menu leaves the page as it was before Play.
     setState(quitted(error) ? { kind: 'idle' } : { kind: 'error', message: describe(error, log.current) });
   }, (width, height) => setDrawn({ width, height }));
-  const { locked, focused, fullscreen, toggleFullscreen } = useGameInput(running, frame, adapter.pointer === true);
+  useGameElement(running, holder);
+  // A game played with a gamepad, or watched, gets no touches, so the screen is kept awake while it runs.
+  useWakeLock(!!running && !paused);
+  const { locked, focused, fullscreen, toggleFullscreen } = useGameInput(running, frame, adapter.pointer === true, handheld);
+
+  // On a touch screen a game is shown fullscreen in landscape, with its controls beside it where its
+  // module has them; where a
+  // browser shows no page fullscreen (Safari on an iPhone) it covers the page instead. Leaving
+  // fullscreen pauses it, as a phone's Back does, holding the phone upright, turning the screen to
+  // portrait, or the pause button a phone without motion sensors has: unless it is played
+  // together, which goes on for the others. Turning the screen from portrait to landscape shows it
+  // fullscreen again, starting it or going on.
+  const landscape = useLandscape();
+  const held = paused && !!running;
+  const touchPlay = handheld && !!running && !held && landscape && (fullscreen || !document.fullscreenEnabled);
+  // The game's touch layout, kept with it for everyone (`useTouchLayout`), and laid out over the paused
+  // game, fullscreen in landscape as it is played, by whoever is signed in (Edit controls).
+  const touchLayout = useTouchLayout(installed ? game.path : undefined);
+  const [editing, setEditing] = useState(false);
+  const editView = editing && !!touch && held && landscape && (fullscreen || !document.fullscreenEnabled);
+  const covering = (touchPlay || editView) && !fullscreen;
+  const startEditing = () => {
+    if (frame.current) landscapeFullscreen(frame.current);
+    setEditing(true);
+  };
+  const resume = () => {
+    if (handheld && frame.current) landscapeFullscreen(frame.current, () => setPaused(true));
+    setPaused(false);
+    frame.current?.focus();
+  };
+  const stateNow = useRef(state);
+  stateNow.current = state;
+  const pause = () => {
+    const now = stateNow.current;
+    if (!link.current && !lan.current && (now.kind === 'running' || (now.kind === 'loading' && !now.online))) setPaused(true);
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  };
+  // When the page last left fullscreen: the screen turning back as the browser lets go of landscape is no turn of the player's.
+  const leftFullscreen = useRef(-Infinity);
+  useEffect(() => {
+    if (!handheld) return;
+    const onChange = () => {
+      if (document.fullscreenElement) return;
+      leftFullscreen.current = performance.now();
+      setEditing(false);
+      pause();
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, [handheld]);
+  useTurned((turnedLandscape) => {
+    if (!handheld || !frame.current) return;
+    if (!turnedLandscape) return pause();
+    if (document.fullscreenElement || performance.now() - leftFullscreen.current < LET_GO_MS) return;
+    if (running) resume();
+    else if (installed && (state.kind === 'idle' || state.kind === 'error')) void play();
+  });
+  const sensed = useHeldUpright(touchPlay, pause);
 
   // The game's keys where a keyboard plays: in a panel at the header's top right, above its buttons,
   // where it is wide enough, and in the dialog Keys under ⋮ opens.
   const keyboard = useKeyboard();
   const [top, topWidth] = useWidth();
   const [keysOpen, setKeysOpen] = useState(false);
+  // The module's dialogs of its own the game has, an entry each in ⋮; which one is open.
+  const dialogs = game ? (adapter.dialogs ?? []).filter((dialog) => dialog.has?.(game) ?? true) : [];
+  const [dialogOpen, setDialogOpen] = useState<number | null>(null);
   const keys = adapter.keys && game && keyboard && !phone && (adapter.keys.has?.(game) ?? true) ? adapter.keys : undefined;
   const panel = !!keys && topWidth >= KEYS_PANEL_MIN_HEADER;
   const panelWidth = Math.round(Math.min(KEYS_PANEL_MAX, Math.max(KEYS_PANEL_MIN, topWidth * 0.38)));
@@ -321,15 +472,16 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   // title and the lines under it at its foot on the left, clear of them; a narrower one, a phone's
   // too, keeps them under the title, as every page's does.
   const aside = !phone && topWidth >= ASIDE_MIN_HEADER;
-  const [side, sideWidth] = useWidth();
+  const [side, sideWidth, sideHeight] = useSide(panel);
   const clear = aside && sideWidth ? Math.max(240, topWidth - sideWidth - 64) : undefined;
 
-  // A hidden page draws no frames, so the game stands still; its sound and music wait with it.
+  // A hidden page draws no frames, so the game stands still; its sound and music wait with it, as they do while it is paused.
   useEffect(() => {
-    const onVisibility = () => sound.current?.hold(document.hidden);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, []);
+    const hold = () => sound.current?.hold(document.hidden || paused);
+    hold();
+    document.addEventListener('visibilitychange', hold);
+    return () => document.removeEventListener('visibilitychange', hold);
+  }, [paused]);
 
   const toggleMuted = () => {
     const next = !muted;
@@ -352,10 +504,12 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   // How many pictures the page has taken of the game, which its cover's address carries.
   const [taken, setTaken] = useState(0);
   // The frame on the screen as the game's picture, at the game's own size: the canvas holds it as
-  // the game drew it last, and the game goes on running while it is written to the module's
-  // `coverPath`, in place of what was there.
+  // the game drew it last, the game's own when it shows its frames itself (`RunningGame.element`),
+  // and the game goes on running while it is written to the module's `coverPath`, in place of what
+  // was there.
   const takeCover = useCallback(async () => {
-    const node = canvas.current;
+    const own = running?.element;
+    const node = own ? (own instanceof HTMLCanvasElement ? own : own.querySelector('canvas')) : canvas.current;
     const path = game?.coverPath;
     if (!game || !node || !path) return;
     try {
@@ -373,7 +527,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     } catch (error) {
       failed(`${game.title}'s picture was not taken`)(error);
     }
-  }, [game, refresh]);
+  }, [game, refresh, running]);
 
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
   const remove = useCallback(() => {
@@ -389,36 +543,27 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         setState({ kind: 'idle' });
         try {
           await execCommand(`rm -r ${shq(path)}`);
-          navigate('/games');
+          navigate(gamesList);
         } catch (error) {
           failed(`${game.title} was not deleted`)(error);
           refresh();
         }
       },
     });
-  }, [game, stop, navigate, refresh]);
+  }, [game, stop, navigate, gamesList, refresh]);
 
-  // The games hosted of this one, asked for again every few seconds while it can be played together.
-  const servers = usePolledCommand<ServerInfo[]>(SERVERS_COMMAND, !!spec, SERVERS_POLL_MS);
+  // The games hosted of this one, in its folder, asked for again every few seconds while it can be played together.
+  const servers = usePolledCommand<ServerInfo[]>(serversCommand(game?.path ?? ''), !!spec && !!game?.path, SERVERS_POLL_MS);
   const ours = spec ? (servers.data ?? []).filter((server) => server.module === adapter.module && server.game === id) : [];
-  const [remote, setRemote] = useState<Remote | null>(null);
-  // The server hosted here for the game, which Play joins; a game played on another EiN has none here.
-  const hosted = remote ? undefined : ours.find((server) => server.state === 'running' || server.state === 'starting');
+  // The server hosted for the game, which Play joins; every one runs on the game's network.
+  const hosted = ours.find((server) => server.state === 'running' || server.state === 'starting');
+  hostedNow.current = ours;
+  useEffect(() => {
+    lan.current?.update(ours);
+    lobby.current?.update(ours);
+  }, [servers.data]);
   const [hosting, setHosting] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [connecting, setConnecting] = useState(false);
-  const [invite, setInvite] = useState<Invite>();
-
-  /** Enter the game: on the other EiN it is connected to, on the server hosted here for it, else alone. */
-  const enter = useCallback(() => {
-    if (remote) {
-      const { link, invited } = remote;
-      return void play({ sit: () => acceptInvitation(link, invited), onEnded: () => setRemote(null) });
-    }
-    const server = ours.find((found) => found.state === 'running');
-    if (server) return void play({ sit: async () => ({ seat: await joinServer(server.id) }) });
-    void play();
-  }, [remote, ours, play]);
 
   // A server of the game, which runs until it is stopped or nobody plays on it.
   const startServer = useCallback((map: string, maxPlayers: number, mode: string) => {
@@ -437,7 +582,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       action: 'Stop server',
       run: async () => {
         // Whoever stops the game they play in leaves it first, rather than be told it stopped.
-        if (state.kind === 'running' && state.seat?.server === server.id) {
+        if (state.kind === 'running' && state.server?.id === server.id) {
           stop();
           setState({ kind: 'idle' });
         }
@@ -446,53 +591,6 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       },
     });
   }, [state, stop, servers.refetch]);
-  const inviteGuest = useCallback((server: ServerInfo) => {
-    inviteToServer(server.id).then(setInvite, failed('Nobody was invited'));
-  }, []);
-
-  /**
-   * Connect to the game an invitation's `link` opens on another EiN; throws why not. It is played
-   * with the game here that `playedWith` chooses: this one, or another game's page, which connects
-   * once it is open.
-   */
-  const connect = useCallback(async (raw: string) => {
-    const link = raw.trim();
-    const invited = invitedGame(link);
-    if (!invited) throw new Error(`the link does not say which game it is for: it ends in #${adapter.module}:…`);
-    if (invited.module !== adapter.module) {
-      const other = catalog?.modules.find((each) => each.name === invited.module)?.title ?? invited.module;
-      throw new Error(`the link is for a game of ${other}, not of ${adapter.title}: connect from that game's page`);
-    }
-    const chosen = playedWith(games ?? [], invited);
-    if (!chosen) throw new Error(`there is no ${adapter.title} game here with the map ${invited.map}`);
-    const host = await checkInvitation(link);
-    setConnecting(false);
-    if (chosen.id !== id) {
-      navigate(gamePath(location.pathname, chosen.id), { state: { invitation: link } satisfies Handed });
-      return;
-    }
-    if (state.kind === 'loading' || state.kind === 'running') {
-      stop();
-      setState({ kind: 'idle' });
-    }
-    setRemote({ link, invited, host });
-  }, [adapter, catalog, games, id, location.pathname, navigate, state.kind, stop]);
-  const disconnect = useCallback(() => {
-    if (remote && (state.kind === 'loading' || state.kind === 'running')) {
-      stop();
-      setState({ kind: 'idle' });
-    }
-    setRemote(null);
-  }, [state.kind, remote, stop]);
-
-  // An invitation another game's page handed this one: connected to once the games are known.
-  const handed = (location.state as Handed | null)?.invitation;
-  useEffect(() => {
-    if (!handed || !games) return;
-    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
-    connect(handed).catch(failed('Not connected'));
-  }, [handed, games]);
-
   const title = game?.title ?? adapter.title;
   const offered = game?.state === 'offered';
   const map = game && installed && adapter.startsOnMap && game.maps?.length
@@ -503,8 +601,9 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   // keys' panel, where it is shown, says the keys in place of the module's line.
   const help = (
     <Text size='xs' c='gray.4' lineClamp={2} data-game-help>
-      {state.kind === 'running' && state.seat ? `On ${state.seat.server}, ${state.seat.title} on ${state.seat.map}. ` : ''}
-      {state.kind !== 'running'
+      {state.kind === 'running' && state.server ? `On ${state.server.id}, ${state.server.title} on ${state.server.map}. ` : ''}
+      {state.kind === 'running' && status ? `${status} ` : ''}
+      {state.kind !== 'running' || handheld
         ? ''
         : adapter.pointer
         ? locked
@@ -515,25 +614,20 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         : focused
         ? ''
         : 'Click the game to give it the keyboard. '}
-      {panel ? '' : `${adapter.help} F11 toggles fullscreen.`}
+      {touch
+        ? 'Turn the phone on its side to play, with the controls beside the game; Back, or holding it upright, pauses it.'
+        : handheld
+        ? 'Turn the phone on its side to play on the whole screen; Back, or holding it upright, pauses it.'
+        : panel
+        ? ''
+        : `${adapter.help} F11 toggles fullscreen.`}
     </Text>
   );
 
   // The header's buttons: under the title on a phone, else at the header's bottom right.
   const controls = game && (
     <Group gap='xs' wrap={phone ? 'wrap' : 'nowrap'} justify='flex-end' data-game-controls>
-      {spec && (
-        <Multiplayer
-          hosted={hosted}
-          remote={remote}
-          starting={starting}
-          onStart={() => setHosting(true)}
-          onStop={stopHosted}
-          onInvite={inviteGuest}
-          onConnect={() => setConnecting(true)}
-          onDisconnect={disconnect}
-        />
-      )}
+      {spec && <Multiplayer hosted={hosted} starting={starting} onStart={() => setHosting(true)} onStop={stopHosted} />}
       {map}
       <Tooltip label={muted ? 'Sound on' : 'Sound off'}>
         <ActionIcon variant='light' size='input-xs' onClick={toggleMuted} aria-label={muted ? 'Sound on' : 'Sound off'} data-game-mute>
@@ -554,11 +648,14 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
           </ActionIcon>
         </Tooltip>
       )}
-      {((installed && game.path) || keys) && (
+      {((installed && game.path && user) || keys || dialogs.length > 0) && (
         <GameMenu
           onKeys={keys && (() => setKeysOpen(true))}
-          onCover={state.kind === 'running' && game.coverPath ? takeCover : undefined}
-          onDelete={installed && game.path ? remove : undefined}
+          dialogs={dialogs.map(({ label, icon }, index) => ({ label, icon, open: () => setDialogOpen(index) }))}
+          // Shared at this page, with its servers to join when it can be played together.
+          share={user && installed && game.path ? { path: game.path, page: location.pathname, sockets: !!spec } : undefined}
+          onCover={user && state.kind === 'running' && game.coverPath ? takeCover : undefined}
+          onDelete={user && installed && game.path ? remove : undefined}
         />
       )}
     </Group>
@@ -576,11 +673,12 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         overflow: 'hidden',
       }}
     >
-      <Box ref={top} pos='relative' style={{ flex: 'none' }} data-game-header={panel ? 'keys' : undefined}>
+      <Box ref={top} pos='relative' style={{ flex: 'none' }} data-game-top data-game-header={panel ? 'keys' : undefined}>
         {/* Room in the header for the keys' panel above the buttons at its right. */}
-        <style>{"[data-game-header='keys'] .mrx-entity-header { min-height: 236px; }"}</style>
+        {aside && sideHeight > 0 && <style>{`[data-game-top] .mrx-entity-header { min-height: ${sideHeight + 2 * SIDE_INSET}px; }`}</style>}
         <EntityDetailHeader
-          eyebrow={<HeaderTrail steps={[{ label: 'Games', to: '/games' }]} />}
+          // A share link's visitor sees this game and no other.
+          eyebrow={user ? <HeaderTrail steps={[{ label: 'Games', to: gamesList }]} /> : undefined}
           title={clear ? <Box component='span' display='inline-block' maw={clear}>{title}</Box> : title}
           name={title}
           subtitle={game && (
@@ -602,9 +700,9 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
             data-game-side
             style={{
               position: 'absolute',
-              top: 16,
+              top: SIDE_INSET,
               right: 'var(--mantine-spacing-md)',
-              bottom: 'var(--mantine-spacing-md)',
+              bottom: SIDE_INSET,
               // Over the header, which sticks at 99.
               zIndex: 100,
               display: 'flex',
@@ -614,28 +712,26 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
               gap: 10,
             }}
           >
-            {panel ? <KeysPanel keys={keys} game={game} width={panelWidth} fullscreen={{ disabled: state.kind !== 'running', toggle: toggleFullscreen }} /> : <span />}
+            {panel
+              ? <KeysPanel keys={keys} game={game} kept={kept.files} width={panelWidth} fullscreen={{ disabled: state.kind !== 'running', toggle: toggleFullscreen }} />
+              : <span />}
             {controls}
           </Box>
         )}
       </Box>
-      {keys && game && <KeysDialog keys={keys} game={game} opened={keysOpen} onClose={() => setKeysOpen(false)} />}
+      {keys && game && <KeysDialog keys={keys} game={game} kept={kept.files} opened={keysOpen} onClose={() => setKeysOpen(false)} />}
+      {game && dialogs.map(({ label, Dialog }, index) => <Dialog key={label} game={game} opened={dialogOpen === index} onClose={() => setDialogOpen(null)} />)}
       <ConfirmDialog confirmation={confirming} onClose={() => setConfirming(null)} />
-      {spec && game && (
-        <>
-          <InviteDialog invite={invite} onClose={() => setInvite(undefined)} />
-          <ConnectDialog opened={connecting} module={adapter.module} onClose={() => setConnecting(false)} onConnect={connect} />
-          <StartDialog opened={hosting} game={game} spec={spec} onClose={() => setHosting(false)} onStart={startServer} />
-        </>
-      )}
+      {spec && game && <StartDialog opened={hosting} game={game} spec={spec} onClose={() => setHosting(false)} onStart={startServer} />}
       {!game ? <Absent listing={!games && !listError} error={listError} /> : (
         <Box
           ref={frame}
           tabIndex={0}
-          data-game-state={offered ? 'offered' : state.kind}
+          data-game-state={offered ? 'offered' : held ? 'paused' : state.kind}
           onMouseDown={() => frame.current?.focus()}
-          p={fullscreen ? 0 : 'md'}
+          p={fullscreen || touchPlay || editView ? 0 : 'md'}
           style={{
+            ...(covering ? { position: 'fixed', inset: 0, zIndex: 1000 } : { position: 'relative' }),
             flex: 1,
             minHeight: 0,
             outline: 'none',
@@ -645,11 +741,12 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
             alignItems: 'center',
             justifyContent: 'center',
             gap: 'var(--mantine-spacing-xs)',
-            background: fullscreen ? '#000' : undefined,
+            background: fullscreen || touchPlay ? '#000' : undefined,
           }}
         >
           {/* As large as fits, at the frame's shape: a frame drawn at another shape (a console's 8:7) is stretched to it, not let grow taller. */}
           <Box
+            ref={holder}
             pos='relative'
             style={{
               width: frameWidth(shape),
@@ -668,11 +765,11 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
                 width: '100%',
                 height: '100%',
                 imageRendering: pixelated(drawn, shownPixels) ? 'pixelated' : 'auto',
-                display: 'block',
+                display: running?.element ? 'none' : 'block',
                 cursor: state.kind === 'running' ? 'none' : undefined,
               }}
             />
-            {state.kind !== 'running' && (
+            {(state.kind !== 'running' || waiting || held) && !editView && (
               <Stack
                 pos='absolute'
                 inset={0}
@@ -684,13 +781,15 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
                 // whole and at the game's shape, as the game draws it: a 320 by 200 title picture fills a 4:3 frame.
                 style={{
                   overflow: 'auto',
-                  background: game.cover
+                  background: held
+                    ? 'rgba(0, 0, 0, 0.5)'
+                    : game.cover
                     ? `linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.6)), center / 100% 100% no-repeat url("${coverSource(game.cover, taken)}") #000`
                     : 'rgba(0, 0, 0, 0.75)',
                   imageRendering: 'pixelated',
                 }}
               >
-                {offered ? <Offer game={game} admin={user?.admin === true} canFetch={!!module?.fetch} fetching={fetching} onFetch={() => void fetchGame()} /> : (
+                {offered ? <Offer game={game} admin={user?.admin === true} canFetch={fetchable(module, game.id)} fetching={fetching} onFetch={() => void fetchGame()} /> : (
                   <>
                     {state.kind === 'error' && (
                       <Stack gap={4} maw={640} w='100%' data-game-error>
@@ -698,30 +797,146 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
                         <Text c='gray.3' size='sm' style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace' }}>{state.message}</Text>
                       </Stack>
                     )}
-                    {state.kind === 'loading'
+                    {held
                       ? (
-                        <Stack align='center' gap={6}>
-                          <Loader />
-                          {state.online && <Text c='gray.4' size='sm'>Joining the game…</Text>}
+                        <Stack gap='sm' align='center'>
+                          <UnstyledButton onClick={resume} aria-label={`Go on with ${title}`} data-game-resume>
+                            <Stack gap={4} align='center'>
+                              <TablerIcon name='player-play-filled' size={112} color='#fff' style={{ filter: 'drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6))' }} />
+                              <Text c='gray.2' fw={600}>Paused</Text>
+                            </Stack>
+                          </UnstyledButton>
+                          {touch && user && game.path && (
+                            editing ? <Text c='gray.3' size='sm'>Turn the phone on its side to edit the controls</Text> : (
+                              <Button
+                                size='xs'
+                                variant='default'
+                                leftSection={<TablerIcon name='adjustments' size={14} />}
+                                onClick={startEditing}
+                                data-game-touch-edit-start
+                              >
+                                Edit controls
+                              </Button>
+                            )
+                          )}
                         </Stack>
                       )
+                      : state.kind === 'loading' || waiting
+                      ? <Starting progress={progress} joining={state.kind === 'loading' && state.online} />
                       : (
-                        <UnstyledButton onClick={enter} aria-label={`Play ${title}`} data-game-play style={{ textAlign: 'center' }}>
-                          <Stack align='center' gap={6}>
+                        <>
+                          <UnstyledButton onClick={() => void play()} aria-label={`Play ${title}`} data-game-play>
                             <TablerIcon name='player-play-filled' size={112} color='#fff' style={{ filter: 'drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6))' }} />
-                            {remote && <Text c='gray.2' size='sm'>On the server at {remote.host}</Text>}
-                            {hosted?.state === 'running' && <Text c='gray.2' size='sm'>{serverLine(hosted, spec)}</Text>}
-                          </Stack>
-                        </UnstyledButton>
+                          </UnstyledButton>
+                          {hosted?.state === 'running' && <JoinServer server={hosted} spec={spec} onJoin={() => void play({ join: hosted })} />}
+                        </>
                       )}
                   </>
                 )}
               </Stack>
             )}
           </Box>
+          {touchPlay && touch && game && running && (
+            <TouchSides controls={shown(laidOut(touch.controls(game, kept.files), touchLayout.layout))} running={running} shape={shape} look={touch.look} />
+          )}
+          {editView && touch && game && (
+            <TouchEditor
+              sides={touch.controls(game, kept.files)}
+              layout={touchLayout.layout}
+              shape={shape}
+              onCancel={() => setEditing(false)}
+              onDone={(next) => {
+                setEditing(false);
+                touchLayout.save(next).then(
+                  () => notify({ message: `${game.title}'s controls are kept for everyone who plays it` }),
+                  failed(`${game.title}'s controls were not kept`),
+                );
+              }}
+            />
+          )}
+          {touchPlay && !sensed && (
+            // Where the phone does not say how it is held, the way to pause besides Back: at the top, over the game's edge.
+            <UnstyledButton
+              onClick={pause}
+              aria-label='Pause'
+              data-game-pause
+              style={{
+                position: 'absolute',
+                top: 'max(8px, env(safe-area-inset-top))',
+                left: '50%',
+                transform: 'translateX(-50%)',
+                zIndex: 2,
+                width: 40,
+                height: 40,
+                borderRadius: '50%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'rgba(0, 0, 0, 0.35)',
+                border: '1px solid rgba(255, 255, 255, 0.45)',
+              }}
+            >
+              <TablerIcon name='player-pause-filled' size={20} color='rgba(255, 255, 255, 0.85)' />
+            </UnstyledButton>
+          )}
         </Box>
       )}
     </Paper>
+  );
+}
+
+/**
+ * At the foot of the frame while a server of the game runs: a button that starts the game on it at
+ * once, saying whose it is, its map and mode and how many play. The play button above it starts the
+ * game alone, whose own menus find the server too.
+ */
+function JoinServer({ server, spec, onJoin }: { server: ServerInfo; spec?: MultiplayerSpec; onJoin: () => void }) {
+  return (
+    <>
+      {/* A button by its look too: the pointer, and lighter on hover and on keyboard focus. */}
+      <style>
+        {`[data-game-join] { cursor: pointer; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.25); transition: background 120ms, border-color 120ms; }
+[data-game-join]:hover, [data-game-join]:focus-visible { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.6); }`}
+      </style>
+      <UnstyledButton
+        onClick={onJoin}
+        data-game-join
+        aria-label={`Join ${server.startedBy}'s server`}
+        pos='absolute'
+        bottom='var(--mantine-spacing-md)'
+        left='50%'
+        maw='calc(100% - 2 * var(--mantine-spacing-md))'
+        px='md'
+        py='xs'
+        style={{ transform: 'translateX(-50%)', borderRadius: 'var(--mantine-radius-md)', backdropFilter: 'blur(4px)' }}
+      >
+        <Group gap='sm' wrap='nowrap'>
+          <TablerIcon name='users' size={22} color='#fff' style={{ flex: 'none' }} />
+          <Stack gap={0} style={{ minWidth: 0 }}>
+            <Text c='white' fw={600} size='sm' truncate='end'>Join {server.startedBy}'s server</Text>
+            <Text c='gray.3' size='xs' truncate='end'>{serverLine(server, spec)}</Text>
+          </Stack>
+          <TablerIcon name='player-play-filled' size={22} color='#fff' style={{ flex: 'none', marginLeft: 'var(--mantine-spacing-xs)' }} />
+        </Group>
+      </UnstyledButton>
+    </>
+  );
+}
+
+/**
+ * In the frame while a game starts, until it draws its first frame: the spinner, and under it what
+ * the game says it is doing, how far it has come as a bar, and what it has fetched from EiN.
+ */
+function Starting({ progress, joining }: { progress?: StartProgress; joining: boolean }) {
+  const fetched = progress?.fetched ? `${formatBytes(progress.fetched)} fetched` : undefined;
+  return (
+    <Stack align='center' gap={6} w='100%' maw={360} data-game-starting>
+      <Loader />
+      {joining && <Text c='gray.4' size='sm'>Joining the game…</Text>}
+      {progress?.label && <Text c='gray.3' size='sm' ta='center' data-game-progress>{progress.label}</Text>}
+      {progress?.fraction !== undefined && <Progress value={Math.round(progress.fraction * 100)} w='100%' size='sm' animated />}
+      {fetched && <Text c='gray.5' size='xs'>{fetched}</Text>}
+    </Stack>
   );
 }
 
@@ -743,6 +958,7 @@ function Offer({ game, admin, canFetch, fetching, onFetch }: { game: GameEntry; 
 
 /** In place of the frame: the games being listed, why they could not be, or that this one is not among them, with the way back to Games. */
 function Absent({ listing, error }: { listing: boolean; error?: string }) {
+  const gamesList = gamesListOf(useLocation().state);
   return (
     <Stack flex={1} align='center' justify='center' gap='md' p='md' data-game-state={listing ? 'listing' : 'missing'}>
       {listing ? <Loader /> : (
@@ -750,7 +966,7 @@ function Absent({ listing, error }: { listing: boolean; error?: string }) {
           <Text c={error ? 'red' : 'dimmed'} ta='center'>
             {error ?? 'This game is not here: it may have been deleted, or its module no longer has it.'}
           </Text>
-          <Button component={RouterLink} to='/games' variant='light' leftSection={<TablerIcon name='arrow-left' size={16} />}>
+          <Button component={RouterLink} to={gamesList} variant='light' leftSection={<TablerIcon name='arrow-left' size={16} />}>
             Back to Games
           </Button>
         </>
@@ -811,11 +1027,18 @@ function MapChoice({ maps, titles, disabled, onChoose }: { maps: string[]; title
 }
 
 /**
- * ⋮ with the game's Keys, where its module draws them and a keyboard plays, and what is done to the
- * game itself: Use this frame as cover, while it runs and its module takes one, and Delete game, for
- * a game whose files are here.
+ * ⋮ with the game's Keys, where its module draws them and a keyboard plays, the module's dialogs of its
+ * own (`GameAdapter.dialogs`), and what is done to the game itself: Share, a link to its folder that opens it at `page` and joins its servers with
+ * `sockets`; Use this frame as cover, while it runs and its module takes one; and Delete game, for a
+ * game whose files are here.
  */
-function GameMenu({ onKeys, onCover, onDelete }: { onKeys?: () => void; onCover?: () => void; onDelete?: () => void }) {
+function GameMenu({ onKeys, dialogs, share, onCover, onDelete }: {
+  onKeys?: () => void;
+  dialogs: { label: string; icon: string; open: () => void }[];
+  share?: { path: string; page: string; sockets: boolean };
+  onCover?: () => void;
+  onDelete?: () => void;
+}) {
   return (
     <Menu position='bottom-end' shadow='md' withinPortal>
       <Menu.Target>
@@ -829,6 +1052,12 @@ function GameMenu({ onKeys, onCover, onDelete }: { onKeys?: () => void; onCover?
             Keys
           </Menu.Item>
         )}
+        {dialogs.map(({ label, icon, open }) => (
+          <Menu.Item key={label} leftSection={<TablerIcon name={icon} size={16} />} onClick={open} data-game-dialog={label}>
+            {label}
+          </Menu.Item>
+        ))}
+        {share && <ShareButton menuItem path={share.path} link={{ page: share.page, sockets: share.sockets, noun: 'game' }} />}
         {onCover && (
           <Menu.Item leftSection={<TablerIcon name='photo' size={16} />} onClick={onCover} data-game-cover>
             Use this frame as cover
@@ -845,38 +1074,32 @@ function GameMenu({ onKeys, onCover, onDelete }: { onKeys?: () => void; onCover?
 }
 
 /**
- * The header's buttons for playing together. Start server, or Stop server for the one who started it
- * and an administrator, while the game is not connected to another EiN; Invite while a server of it
- * runs here; and Connect, or Disconnect once connected, while none runs here.
+ * The header's buttons for playing together: Start server, for an account and never for a share
+ * link's visitor, or Stop server for the one who started it and an administrator.
  */
-function Multiplayer({ hosted, remote, starting, onStart, onStop, onInvite, onConnect, onDisconnect }: {
+function Multiplayer({ hosted, starting, onStart, onStop }: {
   hosted?: ServerInfo;
-  remote: Remote | null;
   starting: boolean;
   onStart: () => void;
   onStop: (server: ServerInfo) => void;
-  onInvite: (server: ServerInfo) => void;
-  onConnect: () => void;
-  onDisconnect: () => void;
 }) {
   const user = currentUser.value;
   const mine = !!hosted && (hosted.startedBy === user?.username || user?.admin === true);
   return (
     <>
-      {!remote && (!hosted || hosted.state === 'starting') && (
+      {user && (!hosted || hosted.state === 'starting') && (
         <Button
           size='xs'
           variant='light'
           leftSection={<TablerIcon name='server' size={16} />}
           loading={starting || hosted?.state === 'starting'}
-          disabled={!user}
           onClick={onStart}
           data-game-start
         >
           Start server
         </Button>
       )}
-      {!remote && hosted?.state === 'running' && mine && (
+      {hosted?.state === 'running' && mine && (
         <Button
           size='xs'
           variant='light'
@@ -888,28 +1111,6 @@ function Multiplayer({ hosted, remote, starting, onStart, onStop, onInvite, onCo
           Stop server
         </Button>
       )}
-      {hosted?.state === 'running' && user && (
-        <Button
-          size='xs'
-          variant='light'
-          leftSection={<TablerIcon name='user-plus' size={16} />}
-          onClick={() => onInvite(hosted)}
-          data-game-invite
-        >
-          Invite
-        </Button>
-      )}
-      {!hosted && (remote
-        ? (
-          <Button size='xs' variant='light' leftSection={<TablerIcon name='plug-connected-x' size={16} />} onClick={onDisconnect} data-game-disconnect>
-            Disconnect
-          </Button>
-        )
-        : (
-          <Button size='xs' variant='light' leftSection={<TablerIcon name='plug-connected' size={16} />} onClick={onConnect} data-game-connect>
-            Connect
-          </Button>
-        ))}
     </>
   );
 }
@@ -941,86 +1142,10 @@ function ConfirmDialog({ confirmation, onClose }: { confirmation: Confirmation |
   );
 }
 
-/** A guest's invitation, to pass on: the link opens their seat in the game, played with their own EiN's copy of it. */
-function InviteDialog({ invite, onClose }: { invite?: Invite; onClose: () => void }) {
-  return (
-    <Dialog
-      opened={!!invite}
-      onClose={onClose}
-      title='Invite someone from another EiN'
-      icon='user-plus'
-      subtitle={invite && `${invite.title} on ${invite.map}`}
-      size='md'
-      floating
-    >
-      {invite && (
-        <>
-          <Text size='sm'>
-            Send this link to someone on another EiN. On the game's page there they choose Connect, paste it, and play {invite.title}{' '}
-            with their own copy of the game. Anyone with the link can join, until {formatDateTime(invite.expires)}.
-          </Text>
-          <Group gap='xs' wrap='nowrap'>
-            <TextInput style={{ flex: 1 }} readOnly value={invite.link} onFocus={(event) => event.currentTarget.select()} data-game-invite-link />
-            <CopyButton value={invite.link}>
-              {({ copied, copy }) => <Button variant='light' onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>}
-            </CopyButton>
-          </Group>
-          <DialogActions>
-            <Button onClick={onClose}>Done</Button>
-          </DialogActions>
-        </>
-      )}
-    </Dialog>
-  );
-}
+/** The most modes the start dialog shows side by side; more are a list. */
+const MODES_SIDE_BY_SIDE = 3;
 
-/** Connect to a game on another EiN with the link its invitation gave; `onConnect` throws why it could not. */
-function ConnectDialog({ opened, module, onClose, onConnect }: {
-  opened: boolean;
-  module: string;
-  onClose: () => void;
-  onConnect: (link: string) => Promise<void>;
-}) {
-  const [link, setLink] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  useEffect(() => {
-    if (!opened) return;
-    setLink('');
-    setError(undefined);
-  }, [opened]);
-  const submit = () => {
-    if (!link.trim() || busy) return;
-    setBusy(true);
-    setError(undefined);
-    onConnect(link).catch((reason) => {
-      const message = messageOf(reason);
-      setError(message.charAt(0).toUpperCase() + message.slice(1));
-    }).finally(() => setBusy(false));
-  };
-  return (
-    <Dialog opened={opened} onClose={onClose} title='Connect to another EiN' icon='plug-connected' size='md' floating onSubmit={submit}>
-      <Text size='sm'>
-        Paste the link someone on another EiN invited you with. Play then enters their game, played with the copy of the game here.
-      </Text>
-      <TextInput
-        label='Invitation link'
-        placeholder={`https://…/__invite/…#${module}:…`}
-        value={link}
-        onChange={(event) => setLink(event.currentTarget.value)}
-        error={error}
-        data-autofocus
-        data-game-invitation
-      />
-      <DialogActions>
-        <Button variant='default' onClick={onClose}>Cancel</Button>
-        <Button type='submit' loading={busy} disabled={!link.trim()} data-game-connect-submit>Connect</Button>
-      </DialogActions>
-    </Dialog>
-  );
-}
-
-/** Start a server of `game`: on which map, in which of the module's modes, and for how many. */
+/** Start a server of `game`: on which map, in which of the module's modes, and for how many; each asked only when there is a choice. */
 function StartDialog({ opened, game, spec, onClose, onStart }: {
   opened: boolean;
   game: GameEntry;
@@ -1046,25 +1171,34 @@ function StartDialog({ opened, game, spec, onClose, onStart }: {
       floating
       onSubmit={() => map && onStart(map, maxPlayers, mode)}
     >
-      <Select
-        label='Map'
-        data={maps.map((name) => ({ value: name, label: game.mapTitles?.[name] ? `${game.mapTitles[name]} (${name})` : name }))}
-        value={map}
-        onChange={setMap}
-        searchable
-        allowDeselect={false}
-      />
-      {spec.modes.length > 1 && <SegmentedControl value={mode} onChange={setMode} data={spec.modes} />}
-      <NumberInput
-        label='Players'
-        min={2}
-        max={spec.maxPlayers}
-        value={maxPlayers}
-        onChange={(value) => setMaxPlayers(Math.min(spec.maxPlayers, Number(value) || spec.defaultPlayers))}
-      />
+      {maps.length > 1 && (
+        <Select
+          label='Map'
+          data={maps.map((name) => ({ value: name, label: game.mapTitles?.[name] ? `${game.mapTitles[name]} (${name})` : name }))}
+          value={map}
+          onChange={setMap}
+          searchable
+          allowDeselect={false}
+        />
+      )}
+      {
+        // A few modes side by side; more in a list, where they fit.
+        spec.modes.length > MODES_SIDE_BY_SIDE
+          ? <Select label='Mode' data={spec.modes} value={mode} onChange={(value) => value && setMode(value)} allowDeselect={false} />
+          : spec.modes.length > 1 && <SegmentedControl value={mode} onChange={setMode} data={spec.modes} />
+      }
+      {spec.maxPlayers > 2 && (
+        <NumberInput
+          label='Players'
+          min={2}
+          max={spec.maxPlayers}
+          value={maxPlayers}
+          onChange={(value) => setMaxPlayers(Math.min(spec.maxPlayers, Number(value) || spec.defaultPlayers))}
+        />
+      )}
       <Text size='xs' c='dimmed'>
-        EiN runs the server until you stop it or nobody plays on it for a while. Play enters it, here and for everyone else here who has the game, and Invite lets someone from
-        another EiN in.
+        EiN runs the server until you stop it or nobody plays on it for a while. Join at the foot of the game's frame enters it, for everyone here who has the game and anyone
+        with a share link to it.
       </Text>
       <DialogActions>
         <Button variant='default' onClick={onClose}>Cancel</Button>

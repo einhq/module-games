@@ -4,7 +4,8 @@ import type { RunningGame } from './adapter.ts';
 /**
  * Run `running` while it is set: `step()` on every animation frame, then its frame onto `canvas`
  * when it has drawn a new one, copied (`draw`) or painted (`paint`), the canvas as large as the
- * frame, which a game's video options may change; `onSize` hears each new size. `onEnd` hears what
+ * frame, which a game's video options may change; `onSize` hears each new size. A game that shows
+ * its frames on an element of its own (`element`) is only stepped and sized. `onEnd` hears what
  * `step` threw when the game ended, Quit included, and the loop stops. A hidden page draws no
  * frames, so the game stands still while it is hidden.
  */
@@ -38,13 +39,17 @@ export function useGameLoop(
         drawn = frames;
         const [width, height] = [running.width(), running.height()];
         if (shown?.width !== width || shown?.height !== height) {
-          context.canvas.width = width;
-          context.canvas.height = height;
           shown = { width, height };
-          image = running.paint ? undefined : context.createImageData(width, height);
           handlers.current.onSize?.(width, height);
+          if (!running.element) {
+            context.canvas.width = width;
+            context.canvas.height = height;
+            image = running.paint ? undefined : context.createImageData(width, height);
+          }
         }
-        if (running.paint) running.paint(context);
+        if (running.element) {
+          // The game shows its frames itself.
+        } else if (running.paint) running.paint(context);
         else if (image) {
           running.draw?.(image);
           context.putImageData(image, 0, 0);
@@ -54,5 +59,20 @@ export function useGameLoop(
     };
     request = requestAnimationFrame(step);
     return () => cancelAnimationFrame(request);
+  }, [running]);
+}
+
+/** Show `running`'s own element (`RunningGame.element`) in `holder` while it runs, filling it. */
+export function useGameElement(running: RunningGame | null, holder: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const element = running?.element;
+    const node = holder.current;
+    if (!element || !node) return;
+    element.style.position = 'absolute';
+    element.style.inset = '0';
+    element.style.width = '100%';
+    element.style.height = '100%';
+    node.append(element);
+    return () => element.remove();
   }, [running]);
 }

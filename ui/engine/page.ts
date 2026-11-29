@@ -3,8 +3,9 @@
  * `RunningGame` the games page drives, made of messages to and from the worker. Nothing here
  * imports the shell's kit, so tests drive it with a stand-in worker.
  */
+import { type Network, RelayNetwork } from '../../lib/net.ts';
 import type { RunningGame, StartOptions } from '../adapter.ts';
-import type { Delivered, FromEngine, InputMessage, LazyFile, MusicSink, StartMessage, ToEngine, WholeFile } from './messages.ts';
+import type { Delivered, FromEngine, InputMessage, LazyFile, MusicSink, StartMessage, TickNews, ToEngine, WholeFile } from './messages.ts';
 import { SoundQueue } from './sound.ts';
 
 /** The sound kept waiting to be played, at most, in seconds: more is late, and the oldest is dropped. */
@@ -42,7 +43,7 @@ export type EngineStart<P = unknown> = {
 };
 
 /** What of the games page's `StartOptions` a worker's game uses. */
-export type WorkerGameOptions = Pick<StartOptions, 'sound' | 'log' | 'onKeep' | 'online'>;
+export type WorkerGameOptions = Pick<StartOptions, 'sound' | 'log' | 'onKeep' | 'onProgress' | 'onStatus' | 'online' | 'servers' | 'lobby'>;
 
 /** The page's end of the worker: a `Worker`, or a stand-in. */
 export type WorkerPort = {
@@ -61,26 +62,62 @@ const quit = () => Object.assign(new Error('the game quit'), { name: 'ExitStatus
  * start throws, and the worker is ended.
  *
  * Each animation frame the page sends the worker a tick, with the datagrams that came for the
- * game's sockets through `online.network`, but never a second before the first is answered, so a
- * slow engine is not flooded; the frame it answers with is painted (`paint`), and `menu()` and
+ * game's sockets through its network, `online.network`, else `servers`, but never a second before the first is answered, so a
+ * slow engine is not flooded, and in a relayed game who plays, when that changed since the last. A
+ * relayed game with a `lobby` hears the games hosted as they change, and asks to join one or to
+ * leave the one it plays in; its network is then the one joined, and the engine's sockets are opened
+ * on it. The frame it answers with is painted (`paint`), and `menu()` and
  * `fullscreen()` say what the last answer did, for an engine that keeps fullscreen itself; for one
  * that does not, the page does (`useGameInput`). The sound it mixes is played from a short queue
- * (`SoundQueue`), its music by the page's player, and the files it writes go to `onKeep`. `stop()`
+ * (`SoundQueue`), its music by the page's player, the files it writes go to `onKeep`, and its line of itself to `onStatus`. `stop()`
  * tells the worker to end once it has done what it was asked before, `keep()` and `disconnect()`
  * among them.
  */
 export async function driveWorker<P>(
   worker: WorkerPort,
   start: EngineStart<P>,
-  { sound, log, onKeep, online }: WorkerGameOptions,
+  { sound, log, onKeep, onProgress, onStatus, online, servers, lobby }: WorkerGameOptions,
   screen: { width: number; height: number },
 ): Promise<RunningGame> {
+  /** The sockets the game opened, whose datagrams each tick hands over. */
+  const ports = new Set<number>();
+  // What the next tick brings beside its datagrams: who plays, the games hosted and the one joined,
+  // as they changed since the last.
+  let news: TickNews = {};
+  // The network the game plays on, and the relay's roster on it, for a relayed game.
+  let network: Network | undefined;
+  let unheard: (() => void) | undefined;
+  const playOn = (next: Network | undefined) => {
+    unheard?.();
+    network = next;
+    const relayed = next instanceof RelayNetwork ? next : undefined;
+    unheard = relayed?.onRoster(() => news.relay = relayed.roster ?? null);
+    for (const port of ports) next?.open(port);
+  };
+  playOn(online?.network ?? servers);
+  const unlisted = lobby?.onServers((list) => news.lobby = list);
+  // A join answers after the game asked; one asked again before is the one that counts.
+  let asked = 0;
+  const join = (id: string) => {
+    const ask = ++asked;
+    lobby?.join(id).then(({ network: joined, server }) => {
+      if (ask !== asked || stopped) return;
+      playOn(joined);
+      news = { ...news, joined: server, relay: joined.roster ?? null };
+    }, (error) => {
+      if (ask === asked) news.failed = (error as Error | undefined)?.message ?? String(error);
+    });
+  };
+  const leave = () => {
+    asked++;
+    lobby?.leave();
+    playOn(undefined);
+    news = { ...news, joined: null, relay: null };
+  };
   const post = (message: ToEngine<P>, transfer: Transferable[] = []) => worker.postMessage(message as ToEngine, transfer);
   const started = Promise.withResolvers<void>();
   const player: MusicSink | undefined = start.music && sound?.music(start.music.folder, start.music.tracks);
   const queue = new SoundQueue(Math.round((sound?.context.sampleRate ?? 0) * MAX_QUEUED));
-  /** The sockets the game opened, whose datagrams each tick hands over. */
-  const ports = new Set<number>();
   let frame: ImageBitmap | undefined;
   let frames = 0;
   let ticking = false;
@@ -99,6 +136,8 @@ export async function driveWorker<P>(
   };
   const close = () => {
     clearTimeout(grace);
+    unheard?.();
+    unlisted?.();
     worker.terminate();
   };
   worker.onmessage = ({ data: message }) => {
@@ -110,19 +149,33 @@ export async function driveWorker<P>(
       case 'log':
         log(message.line);
         break;
+      case 'progress': {
+        const { type: _, ...progress } = message;
+        onProgress?.(progress);
+        break;
+      }
+      case 'status':
+        onStatus?.(message.line);
+        break;
       case 'wrote':
         onKeep?.({ files: message.files, ...(message.folder !== undefined ? { folder: message.folder } : {}) });
         break;
       case 'net-open':
-        online?.network.open(message.port);
+        network?.open(message.port);
         ports.add(message.port);
         break;
       case 'net-close':
-        online?.network.close(message.port);
+        network?.close(message.port);
         ports.delete(message.port);
         break;
       case 'net-send':
-        online?.network.send(message.from, message.ip, message.to, message.data);
+        network?.send(message.from, message.ip, message.to, message.data);
+        break;
+      case 'lobby-join':
+        join(message.id);
+        break;
+      case 'lobby-leave':
+        leave();
         break;
       case 'music':
         if (message.call === 'play') player?.play(message.track, message.looping);
@@ -166,8 +219,13 @@ export async function driveWorker<P>(
     screen,
     ...(sound ? { sampleRate: sound.context.sampleRate } : {}),
     music: !!player,
-    online: !!online,
+    online: !!network || !!lobby,
+    ...(network instanceof RelayNetwork && network.roster ? { relay: network.roster } : {}),
+    ...(lobby ? { lobby: lobby.servers() } : {}),
+    ...(online && lobby ? { joined: online.server } : {}),
   };
+  // What the start says needs no tick to say it again.
+  news = {};
   post(message);
   try {
     await started.promise;
@@ -192,10 +250,12 @@ export async function driveWorker<P>(
       controls.step?.();
       ticking = true;
       const datagrams: Delivered[] = [];
-      for (const port of online ? ports : []) {
-        for (let datagram = online!.network.recv(port); datagram; datagram = online!.network.recv(port)) datagrams.push({ ...datagram, to: port });
+      for (const port of network ? ports : []) {
+        for (let datagram = network!.recv(port); datagram; datagram = network!.recv(port)) datagrams.push({ ...datagram, to: port });
       }
-      post({ type: 'tick', datagrams });
+      const said = news;
+      news = {};
+      post({ type: 'tick', datagrams, ...said });
     },
     key: controls.key,
     button: controls.button,

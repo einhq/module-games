@@ -1,11 +1,20 @@
 /**
  * A command on an in-memory VFS, for testing what runs as one without a shell: the services and the
- * servers folder. Its `execute` runs the two lines they run, `mkdir -p` and `rm -r` of a quoted path.
+ * games' servers folders. Its `execute` runs the lines they run: `mkdir -p` and `rm -r` of a quoted
+ * path, and a game module's list command, which answers the games `gameModule` and `addGame` made,
+ * or with a quoted path the one there.
  */
 import type { Access, Command } from '@ein/client';
 import { ADMIN_ACCESS, createTestVfs, type NodeVFS } from '@ein/testing';
 
 export type FakeCommand = Command & { lines: string[] };
+
+/** The games of each game module made on a VFS, by the module's name: their paths, in the order they were made. */
+const listed = new WeakMap<NodeVFS, Map<string, string[]>>();
+
+/** What `module`'s list command answers on `vfs`: each of its games, installed and hostable, at its path. */
+const listOf = (vfs: NodeVFS, module: string) =>
+  (listed.get(vfs)?.get(module) ?? []).map((path) => ({ id: path.slice(path.lastIndexOf('/') + 1), title: path, state: 'installed', path, maps: ['start'], hostable: true }));
 
 /** Anna and Bo, two members, and the access each acts with. */
 export const ANNA: Access = { uid: 2001, gid: 100, gids: [100] };
@@ -15,6 +24,8 @@ export const BO: Access = { uid: 2002, gid: 100, gids: [100] };
 export function fakeCommand(vfs: NodeVFS, access: Access = ADMIN_ACCESS, name = 'games-relay', user = 'admin'): FakeCommand {
   const lines: string[] = [];
   const execute = async (script: string) => {
+    const list = /^JSON_OUTPUT=1 (\S+)-games(?: '([^']*)')?$/.exec(script);
+    if (list) return { code: 0, stdout: JSON.stringify(listOf(vfs, list[1]).filter((game) => list[2] === undefined || game.path === list[2])), stderr: '' };
     const match = /^(mkdir -p|rm -r) '([^']*)'$/.exec(script);
     if (!match) return { code: 1, stdout: '', stderr: `not faked: ${script}` };
     try {
@@ -54,4 +65,34 @@ export async function householdVfs(): Promise<{ vfs: NodeVFS; dispose(): Promise
   await vfs.create(ADMIN_ACCESS, 'directory', '/etc/users', 'anna', { attrs: { uid: ANNA.uid } });
   await vfs.create(ADMIN_ACCESS, 'directory', '/etc/users', 'bo', { attrs: { uid: BO.uid } });
   return { vfs, dispose };
+}
+
+/**
+ * A game module `module` on `vfs`: its drop-in in `/etc/games.d`, which says its games are in
+ * `/groups/users/<module>`, and a folder there for each of `games`, which its list command answers.
+ * Answers where its games are.
+ */
+export async function gameModule(vfs: NodeVFS, module: string, games = ['demo']): Promise<string> {
+  const admin = fakeCommand(vfs);
+  const folder = `/groups/users/${module}`;
+  await admin.execute(`mkdir -p '/etc/games.d/${module}'`);
+  await vfs.ensure(ADMIN_ACCESS, 'file', `/etc/games.d/${module}`, 'games.json', { props: { tier: 'db', mode: 0o644 } });
+  const handle = await vfs.open(ADMIN_ACCESS, `/etc/games.d/${module}/games.json`, { mode: 'w' });
+  try {
+    await handle.write(new TextEncoder().encode(JSON.stringify({ title: module, route: `/games/${module}`, list: `${module}-games`, folder })));
+  } finally {
+    await handle.close();
+  }
+  for (const game of games) {
+    await admin.execute(`mkdir -p '${folder}/${game}'`);
+    addGame(vfs, module, `${folder}/${game}`);
+  }
+  return folder;
+}
+
+/** `module`'s list command answers the game at `path` too, from now on. */
+export function addGame(vfs: NodeVFS, module: string, path: string): void {
+  const modules = listed.get(vfs) ?? new Map<string, string[]>();
+  listed.set(vfs, modules);
+  modules.set(module, [...modules.get(module) ?? [], path]);
 }

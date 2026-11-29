@@ -8,9 +8,12 @@ import { listServers } from '@games/servers';
 
 const gamesServers = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
-  const flags = parseArgs(cmd.args, { string: ['module'], boolean: ['count', 'relay'], unknown: collectUnknownFlags(unknown) });
+  const flags = parseArgs(cmd.args, { string: ['module', 'game'], boolean: ['count', 'relay'], unknown: collectUnknownFlags(unknown) });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
-  let servers = await listServers(cmd, flags.module === undefined ? undefined : String(flags.module));
+  let servers = await listServers(cmd, {
+    ...(flags.module === undefined ? {} : { module: String(flags.module) }),
+    ...(flags.game === undefined ? {} : { game: String(flags.game) }),
+  });
   if (flags.relay) {
     const relayed = new Set((await readModules(cmd)).modules.filter((module) => module.multiplayer?.transport === 'relay').map((module) => module.name));
     servers = servers.filter((server) => relayed.has(server.module));
@@ -24,8 +27,11 @@ const gamesServers = async (cmd: Command): CmdReturn => {
   } else {
     for (const server of servers) {
       const players = server.players.map((player) => player.frags === undefined ? player.name : `${player.name} ${player.frags}`).join(', ');
+      // Those in it past as many as play watch.
+      const playing = Math.min(server.players.length, server.maxPlayers);
+      const watching = server.players.length > playing ? ` +${server.players.length - playing} watching` : '';
       await cmd.writeLn(
-        `${server.id}  ${server.module}  ${server.title}  ${server.map}  ${server.mode}  ${server.players.length}/${server.maxPlayers}  ${server.state}  by ${server.startedBy}${
+        `${server.id}  ${server.module}  ${server.title}  ${server.map}  ${server.mode}  ${playing}/${server.maxPlayers}${watching}  ${server.state}  by ${server.startedBy}${
           players ? `  ${players}` : ''
         }${server.error ? `  ${server.error}` : ''}`,
       );
@@ -41,12 +47,18 @@ gamesServers.spec = {
   args: [],
   flags: [
     { name: 'module', type: 'string' as const, description: 'Only the games of this game module' },
+    {
+      name: 'game',
+      type: 'path' as const,
+      description:
+        "Only the games hosted of the game at this path, its folder or its file, looking nowhere else: all a share link's visitor to it reads, who may not look through the module's games",
+    },
     { name: 'relay', type: 'bool' as const, description: 'Only the games the games-relay service runs: those of the modules whose players play peer to peer' },
     { name: 'count', type: 'bool' as const, description: 'Say only how many games run and how many play, in one line' },
   ],
-  examples: ['games-servers', 'games-servers --module arcade --count'],
+  examples: ['games-servers', 'games-servers --module arcade --count', 'games-servers --game /groups/users/arcade/demo'],
   returns:
-    "One entry per hosted game: its id, its module, the game's id, title and family, the map, the mode, how many may play, who hosted it and when, its state (starting, running or failed, with the error), and its players with their frags, pings and seats.",
+    "One entry per hosted game: its id, its module, the game's id, where it is (path), the folder its hosted games are in (servers), its title and family, the map, the mode, how many may play, who hosted it and when, its state (starting, running or failed, with the error), and its players with their frags, pings and seats.",
 };
 
 export default gamesServers;

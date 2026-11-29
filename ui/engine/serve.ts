@@ -3,8 +3,9 @@
  * (`messages.ts`) around an `Engine` the game module writes, so the engine only starts, runs a
  * frame, draws, mixes and takes input. Nothing here touches the DOM or shared memory.
  */
-import type { Received } from '../../lib/net.ts';
-import type { Delivered, FromEngine, MusicSink, StartMessage, ToEngine, Written } from './messages.ts';
+import type { ServerInfo } from '../../lib/api.ts';
+import type { Received, RelayRoster } from '../../lib/net.ts';
+import type { Delivered, FromEngine, MusicSink, Progress, StartMessage, TickNews, ToEngine, Written } from './messages.ts';
 import { SoundClock } from './sound.ts';
 
 /** The worker's end of the channel to its page: the worker's global scope, or a stand-in. */
@@ -18,13 +19,35 @@ export type EnginePort = {
  * The game's network in the worker, as `Network` from `@games/net` is on the page: the page
  * carries the datagrams, handing over at each tick those that came for the game's sockets, which
  * wait here until the engine reads them, and sending what the engine sends. An Emscripten engine's
- * `net_ein.c` calls it as `Module.einNet`.
+ * `net_ein.c` calls it as `Module.einNet`. In a relayed game `relay` is who plays, as the relay
+ * last said it, the player's own address and the host's among it; `onRoster` hears each change.
  */
 export class EngineNetwork {
   readonly #sockets = new Map<number, Received[]>();
+  readonly #listeners = new Set<(roster: RelayRoster | undefined) => void>();
+  #relay?: RelayRoster;
   #nextPort = 50000;
 
-  constructor(private readonly tell: (message: FromEngine, transfer?: Transferable[]) => void) {}
+  constructor(private readonly tell: (message: FromEngine, transfer?: Transferable[]) => void, relay?: RelayRoster) {
+    this.#relay = relay;
+  }
+
+  /** Who plays in a relayed game: nothing in a game played against servers. */
+  get relay(): RelayRoster | undefined {
+    return this.#relay;
+  }
+
+  /** Call `listener` with who plays each time that changes in a relayed game, nothing once it plays in none; answers a function that stops it. */
+  onRoster(listener: (roster: RelayRoster | undefined) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** The page said who plays now, before the datagrams that came with it; nothing once the game plays in no relayed game. */
+  heard(roster: RelayRoster | undefined): void {
+    this.#relay = roster;
+    for (const listener of this.#listeners) listener(roster);
+  }
 
   /** Open the socket at `port`, or at a free port when it is 0; answers its port. */
   open(port: number): number {
@@ -66,6 +89,61 @@ export class EngineNetwork {
 }
 
 /**
+ * The games hosted of a relayed game, in the worker, as `GameLobby` is on the page: `servers`, the
+ * running ones as the page last said, and `onServers` each change; `join(id)` asks the page to play
+ * in one, and `leave()` to leave the one played in. `joined` is the hosted game played in, which
+ * `onJoined` hears as it changes, with why when one asked for could not be joined; the network's
+ * `relay` says who plays in it.
+ */
+export class EngineLobby {
+  #servers: ServerInfo[];
+  #joined?: ServerInfo;
+  readonly #serverListeners = new Set<(servers: ServerInfo[]) => void>();
+  readonly #joinListeners = new Set<(joined: ServerInfo | undefined, failed?: string) => void>();
+
+  constructor(private readonly tell: (message: FromEngine) => void, servers: ServerInfo[], joined?: ServerInfo) {
+    this.#servers = servers;
+    this.#joined = joined;
+  }
+
+  get servers(): ServerInfo[] {
+    return this.#servers;
+  }
+
+  get joined(): ServerInfo | undefined {
+    return this.#joined;
+  }
+
+  onServers(listener: (servers: ServerInfo[]) => void): () => void {
+    this.#serverListeners.add(listener);
+    return () => this.#serverListeners.delete(listener);
+  }
+
+  onJoined(listener: (joined: ServerInfo | undefined, failed?: string) => void): () => void {
+    this.#joinListeners.add(listener);
+    return () => this.#joinListeners.delete(listener);
+  }
+
+  join(id: string): void {
+    this.tell({ type: 'lobby-join', id });
+  }
+
+  leave(): void {
+    this.tell({ type: 'lobby-leave' });
+  }
+
+  /** What a tick brought of the lobby, before its datagrams. */
+  heard({ lobby, joined, failed }: TickNews): void {
+    if (lobby) {
+      this.#servers = lobby;
+      for (const listener of this.#serverListeners) listener(lobby);
+    }
+    if (joined !== undefined) this.#joined = joined ?? undefined;
+    if (joined !== undefined || failed !== undefined) { for (const listener of this.#joinListeners) listener(this.#joined, failed); }
+  }
+}
+
+/**
  * What an engine is started with: the start message's files and settings, with the module's own
  * `payload`, and the page's services. `log` prints a line; `keep` hands the page files of the
  * player's the game wrote; `network` is there when the game plays online, and `music` when the
@@ -73,10 +151,16 @@ export class EngineNetwork {
  * loop runs on its own does: with nothing or Emscripten's `ExitStatus` of 0 on Quit, with the error
  * otherwise.
  */
-export type Boot<P = unknown> = Omit<StartMessage<P>, 'type' | 'music' | 'online'> & {
+export type Boot<P = unknown> = Omit<StartMessage<P>, 'type' | 'music' | 'online' | 'relay' | 'lobby' | 'joined'> & {
   log(line: string): void;
+  /** Say what the game is doing while it starts, for the page to show until its first frame: merged into what was said before. */
+  progress(update: Progress): void;
+  /** Say a line of the game's own while it runs, for the page to show (`StartOptions.onStatus`); empty takes it back. */
+  status(line: string): void;
   keep(written: Written): void;
   network?: EngineNetwork;
+  /** The games hosted, for a relayed game whose own menus join them. */
+  lobby?: EngineLobby;
   music?: MusicSink;
   end(error?: unknown): void;
 };
@@ -148,6 +232,7 @@ export function serveEngine<P>(engine: Engine<P>, port: EnginePort = globalThis 
   let ended = false;
   let clock: SoundClock | undefined;
   let network: EngineNetwork | undefined;
+  let lobby: EngineLobby | undefined;
   let inMenu = false;
 
   const end = (error?: unknown) => {
@@ -158,8 +243,9 @@ export function serveEngine<P>(engine: Engine<P>, port: EnginePort = globalThis 
   };
 
   const start = async (message: StartMessage<P>) => {
-    const { type: _, music, online, ...given } = message;
-    network = online ? new EngineNetwork(tell) : undefined;
+    const { type: _, music, online, relay, lobby: servers, joined, ...given } = message;
+    network = online ? new EngineNetwork(tell, relay) : undefined;
+    lobby = servers ? new EngineLobby(tell, servers, joined) : undefined;
     const sink: MusicSink | undefined = music
       ? {
         play: (track, looping) => tell({ type: 'music', call: 'play', track, looping }),
@@ -168,11 +254,24 @@ export function serveEngine<P>(engine: Engine<P>, port: EnginePort = globalThis 
         volume: (level) => tell({ type: 'music', call: 'volume', level }),
       }
       : undefined;
+    // The page hears the progress at most ten times a second, and at once when its label changes.
+    let status: Progress = {};
+    let said = 0;
+    const progress = (update: Progress) => {
+      const relabelled = update.label !== undefined && update.label !== status.label;
+      status = { ...status, ...update };
+      if (!relabelled && performance.now() - said < 100) return;
+      said = performance.now();
+      tell({ type: 'progress', ...status });
+    };
     await engine.boot({
       ...given,
       log: (line) => tell({ type: 'log', line }),
+      progress,
+      status: (line) => tell({ type: 'status', line }),
       keep: ({ files, folder }) => tell({ type: 'wrote', files, ...(folder !== undefined ? { folder } : {}) }),
       ...(network ? { network } : {}),
+      ...(lobby ? { lobby } : {}),
       ...(sink ? { music: sink } : {}),
       end,
     });
@@ -182,7 +281,9 @@ export function serveEngine<P>(engine: Engine<P>, port: EnginePort = globalThis 
     tell({ type: 'started', fullscreen: !!engine.setFullscreen });
   };
 
-  const tick = async (datagrams: Delivered[]) => {
+  const tick = async (datagrams: Delivered[], news: TickNews) => {
+    if (news.relay !== undefined) network?.heard(news.relay ?? undefined);
+    lobby?.heard(news);
     for (const datagram of datagrams) network?.deliver(datagram);
     await engine.tick();
     if (!running) return;
@@ -210,8 +311,10 @@ export function serveEngine<P>(engine: Engine<P>, port: EnginePort = globalThis 
     }
     if (!running) return;
     switch (message.type) {
-      case 'tick':
-        return await tick(message.datagrams);
+      case 'tick': {
+        const { type: _, datagrams, ...news } = message;
+        return await tick(datagrams, news);
+      }
       case 'key':
         return engine.key?.(message.pressed, message.key);
       case 'char':

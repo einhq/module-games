@@ -7,6 +7,8 @@ import {
   EmptyState,
   EntityCard,
   EntityDetailHeader,
+  HeaderChoice,
+  HeaderChoices,
   HeaderFilterBar,
   HeaderStats,
   ListFilterInput,
@@ -15,10 +17,10 @@ import {
   TablerIcon,
 } from '@ein/ui/components';
 import { useCommand, useUrlParam } from '@ein/ui/hooks';
-import { countOf, fileUrl, formatBytes, matchesText, shq } from '@ein/ui/lib';
+import { countOf, fileUrl, formatBytes, matchesText } from '@ein/ui/lib';
 import { addToQueue, currentUser, execCommand, notify, readDroppedFiles, uploadBatchDone, uploadReading } from '@ein/ui/signals';
 import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import type { CatalogGame, GameModule, GamesCatalog } from '../../lib/api.ts';
 import {
   anyPlacement,
@@ -34,6 +36,8 @@ import {
   targetDir,
   topFiles,
 } from '../drops.ts';
+import { gamesListState, gameSort, shelve } from '../shelf.ts';
+import { fetchable, fetchCommand } from '../play.ts';
 
 /** The page draws its own band edge to edge. */
 export const handle = { fullBleed: true };
@@ -57,6 +61,9 @@ type Question = { group: DropGroup<File>; matched: boolean; choices: Choice[]; p
 /** The chooser's answer that uploads a thing nowhere. */
 const LEAVE_OUT = 'none';
 
+/** The Show choice for every module's games, which the address leaves out. */
+const ALL_MODULES = 'all';
+
 /** An `<input>` that picks a folder, with everything in it, rather than files. */
 const FOLDER_INPUT = { webkitdirectory: '' } as ComponentProps<'input'>;
 
@@ -70,31 +77,42 @@ const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.in
  * none recognises it, a dialog asks where it goes. **Upload files** and **Upload folder** pick files
  * or a folder that go the same way. Nothing dropped starts by itself. The header's ?
  * says how each module wants its games put together before they are dropped (`GamesHelp`).
+ *
+ * With more than one game module, **Show** on the right of the filter box narrows the cards to one
+ * module's; **Sort** orders the installed ones by title, A to Z, or the games added last first. The
+ * free downloads stay by title. Both are in the page's address (`module`, `sort`), with the filter's
+ * text (`q`), and a game opened here links back to the page as it stood.
  */
 export default function GamesPage() {
   useSignals();
   const navigate = useNavigate();
+  const location = useLocation();
   const catalog = useCommand<GamesCatalog>('games-list');
   const [text, setText] = useUrlParam('q');
+  const [moduleParam, setModule] = useUrlParam('module');
+  const [sortParam, setSort] = useUrlParam('sort');
+  const sort = gameSort(sortParam);
   const admin = currentUser.value?.admin === true;
 
   const modules = catalog.data?.modules ?? [];
   const moduleOf = useMemo(() => new Map(modules.map((module) => [module.name, module])), [catalog.data]);
+  // A module no longer installed, or a page of one module only, is every module's games.
+  const shownModule = modules.length > 1 && moduleOf.has(moduleParam) ? moduleParam : '';
   const shown = (catalog.data?.games ?? []).filter((game) => matchesText([game.title, game.detail, game.about, moduleOf.get(game.module)?.title], text));
-  const installed = shown.filter((game) => game.state === 'installed');
-  const offered = shown.filter((game) => game.state === 'offered');
+  const installed = shelve(shown.filter((game) => game.state === 'installed'), shownModule, sort);
+  const offered = shelve(shown.filter((game) => game.state === 'offered'), shownModule, 'name');
+  const narrowed = Boolean(text.trim()) || shownModule !== '';
   const anyGames = (catalog.data?.games ?? []).length > 0;
   const offeredCount = (catalog.data?.games ?? []).filter((game) => game.state === 'offered').length;
 
   // The offered games being fetched, by module and id: each is a command that runs as long as its download.
   const [fetching, setFetching] = useState<string[]>([]);
   const fetchGame = useCallback(async (game: CatalogGame) => {
-    const fetch = moduleOf.get(game.module)?.fetch;
-    if (!fetch) return;
+    if (!fetchable(moduleOf.get(game.module), game.id)) return;
     const key = `${game.module}/${game.id}`;
     setFetching((keys) => [...keys, key]);
     try {
-      await execCommand(`${fetch} ${shq(game.id)}`);
+      await execCommand(fetchCommand(game.module, game.id));
       notify({ message: `${game.title} was downloaded`, color: 'green' });
     } catch (error) {
       notify({ message: `${game.title} was not downloaded: ${error instanceof Error ? error.message : String(error)}`, color: 'red' });
@@ -130,7 +148,35 @@ export default function GamesPage() {
             ]}
           />
         )}
-        controls={anyGames ? <HeaderFilterBar input={<ListFilterInput value={text} onChange={setText} what='games' />}>{null}</HeaderFilterBar> : undefined}
+        controls={anyGames
+          ? (
+            <HeaderFilterBar input={<ListFilterInput value={text} onChange={setText} what='games' />}>
+              <HeaderChoices>
+                {modules.length > 1 && (
+                  <HeaderChoice
+                    label='Show'
+                    variant='segmented'
+                    value={shownModule || ALL_MODULES}
+                    onChange={(value) => setModule(value === ALL_MODULES ? '' : value)}
+                    options={[
+                      { value: ALL_MODULES, label: 'All', icon: <TablerIcon name='layout-grid' size={18} /> },
+                      ...modules.map((module) => ({ value: module.name, label: module.title, icon: <ModuleIcon module={module} size={18} /> })),
+                    ]}
+                  />
+                )}
+                <HeaderChoice
+                  label='Sort'
+                  value={sort}
+                  onChange={(value) => setSort(value === 'name' ? '' : value)}
+                  options={[
+                    { value: 'name', label: 'Name (A-Z)', icon: <TablerIcon name='sort-ascending-letters' size={18} /> },
+                    { value: 'added', label: 'Newest added', icon: <TablerIcon name='sort-descending' size={18} /> },
+                  ]}
+                />
+              </HeaderChoices>
+            </HeaderFilterBar>
+          )
+          : undefined}
         actions={modules.length > 0
           ? {
             items: [
@@ -167,13 +213,13 @@ export default function GamesPage() {
                       badges={modules.length > 1 && <Badge size='xs' variant='light' color='gray'>{moduleOf.get(game.module)?.title ?? game.module}</Badge>}
                       onClick={() => {
                         const module = moduleOf.get(game.module);
-                        if (module) navigate(`${module.route}/${encodeURIComponent(game.id)}`);
+                        if (module) navigate(`${module.route}/${encodeURIComponent(game.id)}`, { state: gamesListState(location.search) });
                       }}
                     />
                   )}
                 </CardGrid>
               )}
-              {!anyGames || (installed.length === 0 && !text.trim())
+              {!anyGames || (installed.length === 0 && !narrowed)
                 ? (
                   <EmptyState
                     title='No games yet'
@@ -207,7 +253,7 @@ export default function GamesPage() {
                           description={game.about}
                           icon={<ModuleIcon module={module} />}
                           // Download stands where the picture of an installed game is.
-                          coverArt={module?.fetch && (
+                          coverArt={fetchable(module, game.id) && (
                             <Center h='100%' p='md'>
                               {admin
                                 ? (

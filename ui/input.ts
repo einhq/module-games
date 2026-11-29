@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import type { RunningGame } from './adapter.ts';
+import { lockLandscape } from './touch.tsx';
 
 /**
  * The keys and mouse buttons a game holds down: each one the game took going down, so it goes up to
@@ -100,16 +101,24 @@ type GameInput = {
  * and an Escape the browser kept to take the mouse back, or to leave fullscreen, opens the game's
  * menu as the game's own Escape would.
  *
+ * With `landscape`, a game played on a touch screen, going fullscreen turns the screen to landscape
+ * too, where the browser lets a page, and the game never takes the mouse: a finger has none to lock,
+ * and a locked pointer would keep the touch controls from following their fingers. A game the page showed fullscreen as it started (a tap on Play
+ * on a touch screen) starts fullscreen.
+ *
  * The listeners are on the window in the capture phase, so the shell's own (on the document, and
  * the window's bubbling phase) never see a key or button the game takes. A key with Meta held down
  * stays the browser's. Every key and button held is let go of when the window loses the focus, the
  * frame does, or the game the mouse.
  */
-export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLElement | null>, pointer: boolean): GameInput {
+export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLElement | null>, pointer: boolean, landscape = false): GameInput {
   const [locked, setLocked] = useState(false);
   const [focused, setFocused] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const toggle = useRef<(() => void) | null>(null);
+  // Read as fullscreen is asked for, so a page that stops being a touch screen keeps the game as it is.
+  const turns = useRef(landscape);
+  turns.current = landscape;
 
   useEffect(() => {
     const node = frame.current;
@@ -131,7 +140,7 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
     let menu: boolean | undefined;
     let asked = false;
     const capture = () => {
-      if (pointer && !captured()) void Promise.resolve(node.requestPointerLock()).catch(() => undefined);
+      if (pointer && !turns.current && !captured()) void Promise.resolve(node.requestPointerLock()).catch(() => undefined);
     };
     const uncapture = () => {
       if (!captured()) return;
@@ -148,6 +157,7 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
           capture();
           node.requestFullscreen().then(() => {
             void keyboard?.lock(['Escape', 'F11']).catch(() => undefined);
+            if (turns.current) lockLandscape();
             capture();
           }, () => {
             asked = false;
@@ -262,6 +272,12 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
       if (running.menu?.()) uncapture();
       else if (performance.now() < own) capture();
     };
+    // Shown fullscreen as it started, the game is to be.
+    if (fullscreened()) {
+      want(true);
+      asked = true;
+    }
+    setFullscreen(fullscreened());
     let request = 0;
     const look = () => {
       sync();

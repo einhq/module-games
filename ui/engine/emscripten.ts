@@ -11,6 +11,7 @@
 import type { Boot } from './serve.ts';
 import { exitStatus } from './serve.ts';
 import { ChangedFiles } from './files.ts';
+import { KeptPieces, sizeOf } from './pieces.ts';
 
 /** A read of Emscripten's file system: into `buffer` at `offset`, `length` bytes from `position`; answers how many it read. */
 type StreamRead = (stream: unknown, buffer: Int8Array, offset: number, length: number, position: number) => number;
@@ -48,14 +49,22 @@ export const CHUNK = 1 << 20;
  * read takes the pieces of `chunk` bytes it falls in, each fetched once with a synchronous range
  * request, which only a worker may make, and kept. Only what the game reads is downloaded. Without
  * `size`, the first piece is fetched now and its `Content-Range` says it; a server that answers
- * with the whole file gives it all at once.
+ * with the whole file gives it all at once. `hooks` may have the pieces read before, which need no
+ * request, keep each piece fetched, and hear how many bytes each fetch brought.
  */
-export function lazyFile(fs: EmscriptenFS, path: string, url: string, size?: number, chunk = CHUNK): void {
-  const chunks = new Map<number, Uint8Array>();
+export function lazyFile(
+  fs: EmscriptenFS,
+  path: string,
+  url: string,
+  size?: number,
+  chunk = CHUNK,
+  hooks?: { pieces?: Map<number, Uint8Array>; keep?(index: number, bytes: Uint8Array): void; fetched?(bytes: number): void },
+): void {
+  const chunks = hooks?.pieces ?? new Map<number, Uint8Array>();
   let total = size;
   const piece = (index: number): Uint8Array => {
-    const kept = chunks.get(index);
-    if (kept) return kept;
+    const held = chunks.get(index);
+    if (held) return held;
     const start = index * chunk;
     const request = new XMLHttpRequest();
     request.open('GET', url, false);
@@ -65,13 +74,19 @@ export function lazyFile(fs: EmscriptenFS, path: string, url: string, size?: num
     if (request.status === 200) {
       const whole = new Uint8Array(request.response);
       total = whole.length;
-      for (let at = 0; at < whole.length; at += chunk) chunks.set(at / chunk, whole.subarray(at, at + chunk));
+      hooks?.fetched?.(whole.length);
+      for (let at = 0; at < whole.length; at += chunk) {
+        chunks.set(at / chunk, whole.subarray(at, at + chunk));
+        hooks?.keep?.(at / chunk, whole.subarray(at, at + chunk));
+      }
       return chunks.get(index) ?? new Uint8Array(0);
     }
     if (request.status !== 206) throw new Error(`${url}: ${request.status} ${request.statusText}`);
     total ??= Number(/\/(\d+)$/.exec(request.getResponseHeader('Content-Range') ?? '')?.[1]);
     const bytes = new Uint8Array(request.response);
     chunks.set(index, bytes);
+    hooks?.fetched?.(bytes.length);
+    hooks?.keep?.(index, bytes);
     return bytes;
   };
   if (total === undefined) piece(0);
@@ -130,7 +145,8 @@ export type EmscriptenOptions = {
 
 /**
  * Load the Emscripten build `build` and put the game's files in its file system: `boot.lazy` read
- * from EiN as the engine asks (`lazyFile`), `boot.files` whole. Answers the module, with its `main`
+ * from EiN as the engine asks (`lazyFile`), the pieces read at earlier starts from this browser
+ * (`KeptPieces`), `boot.files` whole. Answers the module, with its `main`
  * not run yet; the engine's `boot` then starts the game, by `callMain` or an entry of its own.
  *
  * `Module` is given the page's services where the engine's platform layer calls them: `print` and
@@ -182,7 +198,19 @@ export async function startEmscripten<M extends EmscriptenModule>(boot: Boot, bu
     }),
     failed.promise,
   ]);
-  for (const file of boot.lazy) lazyFile(running.FS, file.path, file.url, file.size, options.chunk);
+  // The pieces of the lazy files kept here from earlier starts, by each file's URL and size.
+  const store = boot.lazy.length > 0 ? await KeptPieces.open() : undefined;
+  const chunk = options.chunk ?? CHUNK;
+  // The page hears how much the lazy files have fetched from EiN, which a first start in a browser waits for.
+  let fetchedBytes = 0;
+  const fetched = (bytes: number) => boot.progress({ fetched: fetchedBytes += bytes });
+  for (const file of boot.lazy) {
+    const size = file.size ?? (store ? await sizeOf(file.url) : undefined);
+    const kept = store && size
+      ? { pieces: await store.load(file.url, size, chunk), keep: (index: number, bytes: Uint8Array) => store.keep(file.url, size, chunk, index, bytes) }
+      : {};
+    lazyFile(running.FS, file.path, file.url, size, chunk, { ...kept, fetched });
+  }
   for (const file of boot.files) {
     writeFile(running.FS, file.path, file.data);
     changed.seen(file.path, file.data);

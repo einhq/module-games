@@ -1,11 +1,11 @@
 /**
  * `games-list` reads every game module's drop-in in /etc/games.d, runs each list command as the
- * caller in JSON mode, and answers the modules, their games (installed first, each with its module)
- * and what could not be read: a drop-in that is wrong, a list command that failed, an entry that is
- * not a game; and each module's help, the `help.md` beside its drop-in. Without a game module it
- * answers nothing, and says so in text.
+ * caller in JSON mode, and answers the modules, their games (installed first, each with its module,
+ * and an installed one at a path with when it was added) and what could not be read: a drop-in that
+ * is wrong, a list command that failed, an entry that is not a game; and each module's help, the
+ * `help.md` beside its drop-in. Without a game module it answers nothing, and says so in text.
  */
-import { assertEquals, assertStringIncludes } from '@std/assert';
+import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { createTestContext } from '@ein/testing';
 import type { GamesCatalog } from '@games/api';
 
@@ -30,6 +30,7 @@ Deno.test({ name: 'games-list', sanitizeResources: false, sanitizeOps: false }, 
         { title: 'No id', state: 'installed' },
       ]);
       await put('/tmp/games/tiles.json', [{ id: 'sky', title: 'Sky Tiles', state: 'installed' }]);
+      await admin.execString('mkdir -p /games/blocks/one');
       await put('/etc/games.d/blocks/games.json', { title: 'Blocks', route: '/blocks', list: 'cat /tmp/games/blocks.json', fetch: 'blocks-fetch', folder: '/games/blocks' });
       await admin.execString('cat > /etc/games.d/blocks/help.md', { stdin: '\nDrop a folder holding `data0.pak`.\n' });
       await put('/etc/games.d/tiles/games.json', { title: 'Tiles', route: '/tiles', list: 'cat /tmp/games/tiles.json', folder: '/games/tiles' });
@@ -43,7 +44,11 @@ Deno.test({ name: 'games-list', sanitizeResources: false, sanitizeOps: false }, 
         'free',
         'offered',
       ]]);
-      assertEquals(catalog.games[0], { id: 'one', title: 'Blocks One', state: 'installed', path: '/games/blocks/one', size: 4096, module: 'blocks' });
+      // An installed game at a path was added as its node was made; one without a path has no time.
+      const { added, ...one } = catalog.games[0];
+      assertEquals(one, { id: 'one', title: 'Blocks One', state: 'installed', path: '/games/blocks/one', size: 4096, module: 'blocks' });
+      assert(added && Math.abs(Date.parse(added) - Date.now()) < 60_000, `added ${added}`);
+      assertEquals(catalog.games[1].added, undefined);
       assertEquals(catalog.modules.map((module) => module.help), ['Drop a folder holding `data0.pak`.', undefined, undefined]);
       assertEquals(catalog.problems.length, 3);
       assertStringIncludes(catalog.problems[0], 'broken: route is a path');

@@ -17,8 +17,8 @@ const gamesStop = async (cmd: Command): CmdReturn => {
   const info = await findServer(cmd, id);
   if (!info) return await fail(`there is no hosted game ${id}; games-servers lists them`);
   if (info.startedBy !== cmd.env.USER && !isAdmin(cmd.access)) return await fail(`${id} is ${info.startedBy}'s: only they or an administrator stop it`);
-  await cmd.sys.vfs.ensure(cmd.access, 'file', serverPath(info.module, id), 'stop', { props: { tier: 'db', mode: 0o644 } });
-  if (!(await waitFor(async () => !(await cmd.sys.vfs.exists(cmd.access, serverPath(info.module, id))), STOP_MS))) {
+  await cmd.sys.vfs.ensure(cmd.access, 'file', serverPath(info.servers, id), 'stop', { props: { tier: 'db', mode: 0o644 } });
+  if (!(await waitFor(async () => !(await cmd.sys.vfs.exists(cmd.access, serverPath(info.servers, id))), STOP_MS))) {
     return await fail(`the service has not stopped ${id} yet; is it running?`);
   }
   if (!cmd.json) await cmd.writeLn(`${id} stopped`);

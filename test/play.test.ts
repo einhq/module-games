@@ -1,44 +1,13 @@
 /**
- * What the play page decides without a browser: the game an invitation is played with, the map a
- * host is offered first, the frame's shape and pixels, what a stopped game says, when a game ended
- * on Quit, the keys and buttons a game holds, each going up to it once and all let go of at once, and
- * telling a game it is stopped.
+ * What the play page decides without a browser: the map a host is offered first, the frame's shape
+ * and pixels, what a stopped game says, when a game ended on Quit, the keys and buttons a game holds,
+ * each going up to it once and all let go of at once, and telling a game it is stopped.
  */
 import { assert, assertEquals, assertFalse } from '@std/assert';
-import type { GameEntry, ServerInfo } from '../lib/api.ts';
+import type { ServerInfo } from '../lib/api.ts';
 import { quitted, type RunningGame } from '../ui/adapter.ts';
 import { HeldInput } from '../ui/input.ts';
-import { describe, firstMap, frameWidth, gamePath, modeLabel, pixelated, playedWith, serverLine, stopGame } from '../ui/play.ts';
-
-const game = (id: string, more: Partial<GameEntry> = {}): GameEntry => ({ id, title: id, state: 'installed', ...more });
-
-Deno.test('an invitation is played with the game of its id, of the same family', () => {
-  const games = [game('first', { family: 'a', maps: ['m1'] }), game('second', { family: 'a', maps: ['m1', 'm2'] })];
-  assertEquals(playedWith(games, { family: 'a', game: 'second', map: 'm1' })?.id, 'second');
-});
-
-Deno.test('without the game of its id, an invitation is played with a game of its family that has its map', () => {
-  const games = [
-    game('other-family', { family: 'b', maps: ['m2'] }),
-    game('no-map', { family: 'a', maps: ['m1'] }),
-    game('has-map', { family: 'a', maps: ['m1', 'm2'] }),
-  ];
-  assertEquals(playedWith(games, { family: 'a', game: 'theirs', map: 'm2' })?.id, 'has-map');
-  // The game of its id in another family is not it.
-  assertEquals(playedWith(games, { family: 'a', game: 'other-family', map: 'm2' })?.id, 'has-map');
-});
-
-Deno.test('an invitation is not played with a game only offered, nor with none that has its map', () => {
-  const games = [game('offered', { state: 'offered', maps: ['m1'] }), game('installed', { maps: ['m2'] })];
-  assertEquals(playedWith(games, { game: 'offered', map: 'm1' }), undefined);
-  assertEquals(playedWith(games, { game: 'theirs', map: 'm3' }), undefined);
-});
-
-Deno.test('a game without a family is of the family of an invitation without one', () => {
-  const games = [game('only', { maps: ['m1'] })];
-  assertEquals(playedWith(games, { game: 'theirs', map: 'm1' })?.id, 'only');
-  assertEquals(playedWith(games, { family: 'a', game: 'only', map: 'm1' }), undefined);
-});
+import { describe, firstMap, frameWidth, modeLabel, pixelated, serverLine, stopGame } from '../ui/play.ts';
 
 Deno.test('a host is offered the first of the default maps the game has, else its first map', () => {
   assertEquals(firstMap(['m1', 'dm2', 'dm1'], { defaultMaps: ['dm1', 'dm2'] }), 'dm1');
@@ -52,7 +21,10 @@ Deno.test("a mode is shown by the module's name for it, and a hosted game's line
   assertEquals(modeLabel(spec, 'coop'), 'Cooperative');
   assertEquals(modeLabel(spec, 'other'), 'other');
   const server = { startedBy: 'anna', map: 'm1', mode: 'coop', maxPlayers: 8, players: [{ name: 'a' }, { name: 'b' }] } as ServerInfo;
-  assertEquals(serverLine(server, spec), "On anna's server, m1, cooperative, 2/8 playing");
+  assertEquals(serverLine(server, spec), 'm1 · cooperative · 2/8 playing');
+  // Those in it past as many as play watch.
+  const watched = { ...server, maxPlayers: 2, watchers: 4, players: [{ name: 'a' }, { name: 'b' }, { name: 'c' }] } as ServerInfo;
+  assertEquals(serverLine(watched, spec), 'm1 · cooperative · 2/2 playing · 1 watching');
 });
 
 Deno.test('the frame is as wide as its container, or as its height less the line under it allows at its shape', () => {
@@ -77,10 +49,6 @@ Deno.test('a game ended on Quit is told from one that failed', () => {
   assertFalse(quitted({ name: 'ExitStatus', status: 1 }));
   assertFalse(quitted(new Error('failed')));
   assertFalse(quitted(null));
-});
-
-Deno.test("another game's page is the same route with its id last", () => {
-  assertEquals(gamePath('/a-module/first', 'second one'), '/a-module/second%20one');
 });
 
 /** A game that takes the keys and buttons in `takes`, and says what it was handed. */

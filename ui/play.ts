@@ -1,10 +1,25 @@
-import type { GameEntry, MultiplayerSpec, ServerInfo } from '../lib/api.ts';
+import { shq } from '@ein/ui/lib';
+import { execCommand } from '@ein/ui/signals';
+import type { GameModule, MultiplayerSpec, ServerInfo } from '../lib/api.ts';
 import type { RunningGame } from './adapter.ts';
 
+/** Whether `module` fetches its offered game `id`: one of its drop-in's offers, or with a fetch command of its own. */
+export const fetchable = (module: GameModule | undefined, id: string): boolean => !!module && (!!module.fetch || !!module.offers?.some((offer) => offer.id === id));
+
 /**
- * What the play page decides without the browser: the game an invitation is played with, the map a
- * host is offered first, the frame's shape, what a game that stopped says, and telling a game it is
- * stopped. Import-free but for the contract's types, so tests read it as it is.
+ * The games of the module `module` as its list command answers them (`games-of`); with `path`, only
+ * the game there: what someone who opened a share link to it plays, who reads that game and nothing
+ * else of the module's folder.
+ */
+export const gamesOf = <G>(module: string, path?: string): Promise<G[]> => execCommand<G[]>(`games-of ${shq(module)}${path === undefined ? '' : ` ${shq(path)}`}`);
+
+/** The command that fetches the offered game `id` of the module `module` (`games-fetch`). */
+export const fetchCommand = (module: string, id: string): string => `games-fetch ${shq(module)} ${shq(id)}`;
+
+/**
+ * What the play page decides without the browser: the map a host is offered first, the frame's
+ * shape, what a game that stopped says, and telling a game it is stopped. Import-free but for the
+ * contract's types, so tests read it as it is.
  */
 
 /** How many of the game's last printed lines an error shows: an engine that gives up prints why before it exits. */
@@ -41,17 +56,6 @@ export function describe(error: unknown, lines: string[]): string {
   return [message, ...lines].join('\n');
 }
 
-/**
- * The game here an invitation is played with, of the games of the module it names: the installed
- * game with the id the invitation names, of the same family; else an installed game of the same
- * family that has the invitation's map. A game without a family is of the same family as an
- * invitation without one.
- */
-export function playedWith<G extends GameEntry>(games: G[], invited: { family?: string; game: string; map: string }): G | undefined {
-  const candidates = games.filter((game) => game.state === 'installed' && (game.family ?? '') === (invited.family ?? ''));
-  return candidates.find((game) => game.id === invited.game) ?? candidates.find((game) => game.maps?.includes(invited.map));
-}
-
 /** The map a host is offered first for a game that has `maps`: the first of the module's `defaultMaps` it has, else its first. */
 export function firstMap(maps: string[], spec?: Pick<MultiplayerSpec, 'defaultMaps'>): string | undefined {
   return spec?.defaultMaps?.find((map) => maps.includes(map)) ?? maps[0];
@@ -62,14 +66,14 @@ export function modeLabel(spec: Pick<MultiplayerSpec, 'modes'> | undefined, mode
   return spec?.modes.find((each) => each.value === mode)?.label ?? mode;
 }
 
-/** The line Play says of a hosted game it enters: whose, on which map, how, and how many play. */
+/**
+ * What the frame's join button says of a hosted game under whose it is: its map, how it is played,
+ * how many play, and how many watch, those in it past as many as play.
+ */
 export function serverLine(server: ServerInfo, spec?: Pick<MultiplayerSpec, 'modes'>): string {
-  return `On ${server.startedBy}'s server, ${server.map}, ${modeLabel(spec, server.mode).toLowerCase()}, ${server.players.length}/${server.maxPlayers} playing`;
-}
-
-/** The game whose id is `id` in the route of the page at `pathname`, `<route>/<id>`: the same route with `id` last. */
-export function gamePath(pathname: string, id: string): string {
-  return pathname.replace(/[^/]*$/, encodeURIComponent(id));
+  const playing = Math.min(server.players.length, server.maxPlayers);
+  const watching = server.players.length - playing;
+  return `${server.map} · ${modeLabel(spec, server.mode).toLowerCase()} · ${playing}/${server.maxPlayers} playing${watching > 0 ? ` · ${watching} watching` : ''}`;
 }
 
 /** Tell `running`, if any, that it is stopped (`RunningGame.stop`); a game that fails to stop says so on the console. */

@@ -25,6 +25,12 @@ export const MAX_DATAGRAM = 65535;
 /** How many datagrams a socket keeps unread before it drops the oldest: a game that stopped reading (a hidden page) falls behind no further. */
 const SOCKET_QUEUE = 256;
 
+/**
+ * How many a relayed game's socket keeps: its datagrams come over one link that loses none, and a
+ * peer-to-peer engine counts on all of them arriving, those sent while it loads a level too.
+ */
+const RELAY_QUEUE = 16384;
+
 /** A datagram as an engine sends and reads it. */
 type Datagram = { from: number; to: number; data: Uint8Array };
 
@@ -70,9 +76,14 @@ export class Network {
   /**
    * `pump`, when given, is called before every read, to deliver what came since: the server's worker
    * takes its players' datagrams from a `Ring` there, so they reach a game that reads in a loop
-   * without returning, as a server that waits for its players' answers in one does.
+   * without returning, as a server that waits for its players' answers in one does. `queue` is how
+   * many datagrams a socket keeps unread.
    */
-  constructor(private readonly route: (ip: number) => ((framed: Uint8Array) => void) | undefined, private readonly pump?: () => void) {}
+  constructor(
+    private readonly route: (ip: number) => ((framed: Uint8Array) => void) | undefined,
+    private readonly pump?: () => void,
+    private readonly queue = SOCKET_QUEUE,
+  ) {}
 
   /** Open the socket at `port`, or at a free port when it is 0; answers its port. */
   open(port: number): number {
@@ -109,7 +120,7 @@ export class Network {
   deliver(ip: number, datagram: Datagram): void {
     const queue = this.#sockets.get(datagram.to);
     if (!queue) return;
-    if (queue.length >= SOCKET_QUEUE) queue.shift();
+    if (queue.length >= this.queue) queue.shift();
     queue.push({ ip, port: datagram.from, data: datagram.data });
   }
 }
@@ -205,11 +216,14 @@ export class Ring {
  * from `SERVER_ADDRESS`, port `CONTROL_PORT` to port `CONTROL_PORT`: a roster when they sit down,
  * which says their own address first of all, and again each time someone sits down or leaves. The
  * roster lists the players by address, the same order for everyone, so peers that number their
- * players agree on the numbers. A player the game has no room for is told why (`refused`), and the
- * relay closes their link.
+ * players agree on the numbers, and names the host: the player seated longest, whom an engine whose
+ * peers play through one of them (a star, as Build's engines play) plays through. The host changes
+ * only when they leave. A player the game has no room for is told why (`refused`), and the relay
+ * closes their link.
  *
  * `RelayNetwork` is a player's end: an engine sends each datagram to the address it is for, reads
- * each with the address it is from, and asks the network its own address and who else plays.
+ * each with the address it is from, and asks the network its own address, the host's and who else
+ * plays.
  */
 
 /** Whom a player sends a datagram to for every other player in the game. */
@@ -225,10 +239,13 @@ export const CONTROL_PORT = 0;
 export type RelayPeer = { address: string; seat: string };
 
 /**
- * What the relay tells a player: who plays (`roster`), with the player's own address (`you`) and
- * every player's, theirs too, by address; or that they may not play, and why (`refused`).
+ * Who plays in a relayed game, as the relay says it to a player: their own address (`you`), the
+ * host's, the player seated longest (`host`), and every player, them too, by address.
  */
-type RelayControl = { type: 'roster'; you: string; players: RelayPeer[] } | { type: 'refused'; reason: string };
+export type RelayRoster = { you: string; host: string; players: RelayPeer[] };
+
+/** What the relay tells a player: who plays (`roster`), or that they may not play, and why (`refused`). */
+type RelayControl = ({ type: 'roster' } & RelayRoster) | { type: 'refused'; reason: string };
 
 /** The datagram `data` from port `from` to port `to`, framed for a relayed game's link with the address `ip`: whom it is for, or from. */
 export function relayFrame(ip: number, from: number, to: number, data: Uint8Array): Uint8Array {
@@ -264,19 +281,20 @@ export const controlFrame = (control: RelayControl): Uint8Array =>
 /**
  * A player's network in a relayed game. `link` sends a frame up the player's link to the relay;
  * each message that comes down it is handed to `receive`. It is a `Network` an engine sends and reads
- * on as on any other, with the player's own address (`self`) and who plays (`players`), which the
- * relay's roster says: `seated` settles once the first one has come, or the relay refused the player.
- * A datagram the engine sends to its own address comes back to it without leaving.
+ * on as on any other, with the player's own address (`self`), the host's (`host`) and who plays
+ * (`players`), which the relay's roster says (`roster`): `seated` settles once the first one has
+ * come, or the relay refused the player. A datagram the engine sends to its own address comes back to
+ * it without leaving. Its sockets keep what comes until the engine reads it, as many datagrams as a
+ * level's loading takes (`RELAY_QUEUE`).
  */
 export class RelayNetwork extends Network {
   readonly #link: (framed: Uint8Array) => void;
-  #self?: number;
-  #players: RelayPeer[] = [];
+  #roster?: RelayRoster;
   readonly #listeners = new Set<(players: RelayPeer[]) => void>();
   readonly #seated = Promise.withResolvers<number>();
 
   constructor(link: (framed: Uint8Array) => void, pump?: () => void) {
-    super(() => undefined, pump);
+    super(() => undefined, pump, RELAY_QUEUE);
     this.#link = link;
     // Nobody need wait for it; whoever does sees the refusal.
     this.#seated.promise.catch(() => undefined);
@@ -284,12 +302,22 @@ export class RelayNetwork extends Network {
 
   /** The player's own address, once the relay has said it. */
   get self(): number | undefined {
-    return this.#self;
+    return this.#roster && addressNumber(this.#roster.you);
+  }
+
+  /** The host's address, the player seated longest, once the relay has said it. */
+  get host(): number | undefined {
+    return this.#roster && addressNumber(this.#roster.host);
   }
 
   /** Who plays, the player too, by address, as the relay's last roster said. */
   get players(): RelayPeer[] {
-    return this.#players;
+    return this.#roster?.players ?? [];
+  }
+
+  /** The relay's last roster, once it has said one. */
+  get roster(): RelayRoster | undefined {
+    return this.#roster;
   }
 
   /** Settles with the player's own address once the relay has seated them; rejects with why when it refused them. */
@@ -305,7 +333,8 @@ export class RelayNetwork extends Network {
 
   /** The engine sends `data` from its socket at `from` to `ip`'s port `to`: another player's address, or `BROADCAST_ADDRESS`. */
   override send(from: number, ip: number, to: number, data: Uint8Array): void {
-    if (this.#self !== undefined && ip >>> 0 === this.#self) this.deliver(this.#self, { from, to, data: data.slice() });
+    const self = this.self;
+    if (self !== undefined && ip >>> 0 === self) this.deliver(self, { from, to, data: data.slice() });
     else this.#link(relayFrame(ip, from, to, data));
   }
 
@@ -330,9 +359,19 @@ export class RelayNetwork extends Network {
       return;
     }
     if (control.type !== 'roster') return;
-    this.#self = addressNumber(control.you);
-    this.#players = control.players;
-    this.#seated.resolve(this.#self);
-    for (const listener of this.#listeners) listener(this.#players);
+    const { type: _, ...roster } = control;
+    this.#roster = roster;
+    this.#seated.resolve(addressNumber(roster.you));
+    for (const listener of this.#listeners) listener(roster.players);
   }
 }
+
+/** A hosted game's folder, in the servers folder `servers`. */
+export const serverPath = (servers: string, id: string): string => `${servers}/${id}`;
+
+/**
+ * A hosted game's socket node, which the service running it listens on and each player connects to:
+ * here, where a game's page reads it, rather than with the rest of a hosted game's files
+ * (`servers.ts`), which read the game modules with the server's commands.
+ */
+export const serverSocket = (servers: string, id: string): string => `${serverPath(servers, id)}/socket`;

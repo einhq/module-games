@@ -1,18 +1,21 @@
 #!ts
 /** games-join — the way into a hosted game: the socket a player's page connects to. */
 import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import type { Seat } from '@games/api';
 import { findServer, seatOf } from '@games/servers';
 
 const gamesJoin = async (cmd: Command): CmdReturn => {
-  const [id] = cmd.args.filter((arg) => !arg.startsWith('-'));
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['game'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const [id] = flags._.map(String);
   const fail = async (message: string) => {
     await cmd.writeError(`games-join: ${message}\n`);
     return 1;
   };
   if (!id) return await fail('which game? games-servers lists them');
-  if (!cmd.env.USER) return await fail('sign in to join a game');
-  const info = await findServer(cmd, id);
+  const info = await findServer(cmd, id, flags.game === undefined ? undefined : String(flags.game));
   if (!info) return await fail(`there is no hosted game ${id}; games-servers lists them`);
   if (info.state !== 'running') return await fail(`${id} is ${info.state}${info.error ? `: ${info.error}` : ''}`);
 
@@ -28,8 +31,14 @@ gamesJoin.spec = {
   description:
     "The way into a hosted game: its socket node, which a player's page connects to and carries the game's datagrams both ways over, and the address the game connects to",
   args: [{ name: 'id', type: 'string' as const, description: "the hosted game's id, as games-servers lists it" }],
-  flags: [],
-  examples: ['games-join k3x9'],
+  flags: [
+    {
+      name: 'game',
+      type: 'path' as const,
+      description: "Look only at the game at this path, its folder or its file: all a share link's visitor to it reads, who may not look through the module's games",
+    },
+  ],
+  examples: ['games-join k3x9', 'games-join k3x9 --game /groups/users/arcade/demo'],
   returns: "The hosted game's id, its module, the game's id, title and family, its map, the path of its socket, and the address the game connects to.",
 };
 

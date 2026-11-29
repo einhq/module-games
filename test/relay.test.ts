@@ -1,6 +1,7 @@
 /**
  * The relay's framing and a relayed game: a relayed frame is an address and a frame; the relay
- * seats players up to the game's room and tells each who plays, by address, their own address first;
+ * seats players up to the game's room and tells each who plays, by address, their own address first,
+ * and who hosts, the player seated longest;
  * passes each datagram to the player it is for, or to every other one, with the address it is from;
  * and the players' `RelayNetwork`s deliver what came to the sockets it is for.
  */
@@ -31,6 +32,8 @@ const INFO: ServerInfo = {
   id: 'k3x9',
   module: 'blocks',
   game: 'demo',
+  path: '/groups/users/blocks/demo',
+  servers: '/groups/users/blocks/demo/.servers',
   title: 'Blocks (demo)',
   map: 'start',
   mode: 'coop',
@@ -96,6 +99,7 @@ Deno.test('the relay seats players, tells each who plays, and passes datagrams b
     const anna = seat(1, 'anna');
     assertEquals(await anna.network.seated, addressNumber('10.66.0.2'));
     assertEquals(anna.network.players, [{ address: '10.66.0.2', seat: 'anna' }]);
+    assertEquals(anna.network.roster, { you: '10.66.0.2', host: '10.66.0.2', players: [{ address: '10.66.0.2', seat: 'anna' }] });
 
     const rosters: RelayPeer[][] = [];
     anna.network.onRoster((players) => rosters.push(players));
@@ -106,6 +110,7 @@ Deno.test('the relay seats players, tells each who plays, and passes datagrams b
     const everyone = [{ address: '10.66.0.2', seat: 'anna' }, { address: '10.66.0.3', seat: 'bo' }, { address: '10.66.0.4', seat: 'guest' }];
     assertEquals(anna.network.players, everyone);
     assertEquals(guest.network.players, everyone);
+    assertEquals([guest.network.self, guest.network.host], [guest.ip, anna.ip]);
     assertEquals(rosters.length, 2);
     assertEquals(statuses.at(-1), { map: 'start', players: everyone.map(({ address, seat }) => ({ name: seat, address })) });
 
@@ -143,6 +148,31 @@ Deno.test('the relay seats players, tells each who plays, and passes datagrams b
   }
 });
 
+Deno.test('the host is the player seated longest, and changes only when they leave', async () => {
+  const { game, seat } = await relayedGame({ ...INFO, maxPlayers: 3 });
+  try {
+    // Bo sits down first at a later address than Anna's: the order they sat down in, not their addresses, says who hosts.
+    const bo = seat(2, 'bo');
+    const anna = seat(1, 'anna');
+    await anna.network.seated;
+    assertEquals(anna.network.roster?.host, '10.66.0.3');
+    const guest = seat(3, 'guest');
+    await guest.network.seated;
+    assertEquals(guest.network.host, bo.ip);
+
+    // Anna leaving changes nobody's host; once she is back, Bo leaving hands it to the guest, seated
+    // longest of those left, since Anna sat down again after them.
+    game.left?.(anna.ip);
+    assertEquals(guest.network.host, bo.ip);
+    const again = seat(1, 'anna');
+    await again.network.seated;
+    game.left?.(bo.ip);
+    assertEquals([guest.network.roster?.host, again.network.roster?.host], ['10.66.0.4', '10.66.0.4']);
+  } finally {
+    game.stop();
+  }
+});
+
 Deno.test('a player the game has no room for is told why, and their network is not seated', async () => {
   const { game, seat } = await relayedGame();
   try {
@@ -152,6 +182,20 @@ Deno.test('a player the game has no room for is told why, and their network is n
     assertEquals(third.refused, 'the game has room for 2 players, and that many play');
     await assertRejects(() => third.network.seated, Error, 'room for 2 players');
     assertEquals(third.network.self, undefined);
+  } finally {
+    game.stop();
+  }
+});
+
+Deno.test('a game with room to watch seats that many more, and says so when it is full', async () => {
+  const { game, seat } = await relayedGame({ ...INFO, maxPlayers: 2, watchers: 1 });
+  try {
+    seat(1, 'anna');
+    seat(2, 'bo');
+    const watcher = seat(3, 'guest');
+    await watcher.network.seated;
+    assertEquals(watcher.network.players.length, 3);
+    assertEquals(seat(4, 'cy').refused, 'the game has room for 2 players and 1 more to watch, and that many are in it');
   } finally {
     game.stop();
   }

@@ -1,16 +1,35 @@
 /**
  * The engine-worker kit without a browser: the sound's timing and queue, which written files are
  * handed over and by what name, the worker's message loop around an engine, and the page's side of
- * it, each driven through a stand-in for the other end.
+ * it, each driven through a stand-in for the other end; and a lazily read file's pieces.
  */
 import { assert, assertEquals, assertFalse, assertRejects, assertThrows } from '@std/assert';
-import type { RunningGame, Sound } from '../ui/adapter.ts';
+import type { GameLobby, RunningGame, Sound } from '../ui/adapter.ts';
+import { type EmscriptenFS, lazyFile } from '../ui/engine/emscripten.ts';
 import { ChangedFiles, keptPath } from '../ui/engine/files.ts';
 import type { FromEngine, ToEngine } from '../ui/engine/messages.ts';
 import { driveWorker, keyControls, type WorkerPort } from '../ui/engine/page.ts';
 import { type Boot, type Engine, EngineNetwork, type EnginePort, exitStatus, outcome, serveEngine } from '../ui/engine/serve.ts';
 import { SoundClock, SoundQueue } from '../ui/engine/sound.ts';
-import type { Network } from '../lib/net.ts';
+import type { ServerInfo } from '../lib/api.ts';
+import { controlFrame, type Network, RelayNetwork, type RelayRoster } from '../lib/net.ts';
+
+/** The hosted game a player joins. */
+const SERVER: ServerInfo = {
+  id: 'k3x9',
+  module: 'blocks',
+  game: 'demo',
+  path: '/groups/users/blocks/demo',
+  servers: '/groups/users/blocks/demo/.servers',
+  title: 'Blocks (demo)',
+  map: 'start',
+  mode: 'coop',
+  maxPlayers: 4,
+  startedBy: 'anna',
+  startedAt: '2026-11-27T18:00:00.000Z',
+  state: 'running',
+  players: [],
+};
 
 /** Let every message and promise in flight settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -182,6 +201,45 @@ Deno.test('the worker boots the engine, ticks it and hands on its input in order
   assertEquals(calls.slice(-2), ['keep', 'disconnect']);
   assertEquals(scope.told.at(-1), { type: 'stopped' });
   assert(scope.closed());
+});
+
+Deno.test('the worker tells the page what the engine says while it starts, at once when it says something new', async () => {
+  const engine: Engine<{ level: number }> = {
+    boot(boot) {
+      boot.progress({ label: 'Reading the maps' });
+      boot.progress({ fraction: 0.5 });
+      boot.progress({ fetched: 1000 });
+      boot.progress({ label: 'Starting' });
+    },
+    tick: () => undefined,
+    frame: () => undefined,
+  };
+  const scope = workerScope();
+  serveEngine(engine, scope.port);
+  scope.send(START);
+  await settle();
+  assertEquals(scope.told.filter((message) => message.type === 'progress'), [
+    { type: 'progress', label: 'Reading the maps' },
+    { type: 'progress', label: 'Starting', fraction: 0.5, fetched: 1000 },
+  ]);
+});
+
+Deno.test('the worker tells the page each line the engine says of the game while it runs', async () => {
+  let said: ((line: string) => void) | undefined;
+  const engine: Engine<{ level: number }> = {
+    boot(boot) {
+      said = boot.status;
+    },
+    tick: () => said?.('Player 1: anna (you) · Player 2: bo'),
+    frame: () => undefined,
+  };
+  const scope = workerScope();
+  serveEngine(engine, scope.port);
+  scope.send(START);
+  await settle();
+  scope.send({ type: 'tick', datagrams: [] });
+  await settle();
+  assertEquals(scope.told.filter((message) => message.type === 'status'), [{ type: 'status', line: 'Player 1: anna (you) · Player 2: bo' }]);
 });
 
 Deno.test('a tick that answers a promise holds the input that came after it until it is done', async () => {
@@ -402,7 +460,7 @@ Deno.test("the page carries the game's datagrams both ways through its network",
   } as unknown as Network;
   const starting = driveWorker(page.worker, { payload: null, controls: (post) => keyControls(post, { key: () => undefined }) }, {
     log: () => undefined,
-    online: { network, address: '10.66.0.1' },
+    online: { network, address: '10.66.0.1', server: SERVER },
   }, { width: 1, height: 1 });
   assertEquals((page.posted[0] as { online: boolean }).online, true);
   page.answer({ type: 'started', fullscreen: false });
@@ -413,4 +471,182 @@ Deno.test("the page carries the game's datagrams both ways through its network",
   assertEquals(sent, [{ from: 27960, ip: 7, to: 8, data: new Uint8Array([2]) }]);
   running.step();
   assertEquals(page.posted.at(-1), { type: 'tick', datagrams: [{ ip: 5, port: 6, data: new Uint8Array([1]), to: 27960 }] });
+});
+
+Deno.test("a relayed game's engine is told who plays as it starts, and again with the next tick after that changes", async () => {
+  const anna = { address: '10.66.0.2', seat: 'anna' };
+  const bo = { address: '10.66.0.3', seat: 'bo' };
+  const network = new RelayNetwork(() => undefined);
+  network.receive(controlFrame({ type: 'roster', you: bo.address, host: anna.address, players: [anna, bo] }));
+  const page = pageWorker();
+  const starting = driveWorker(page.worker, { payload: null, controls: (post) => keyControls(post, { key: () => undefined }) }, {
+    log: () => undefined,
+    online: { network, address: '10.66.0.1', server: SERVER },
+  }, { width: 1, height: 1 });
+  const first: RelayRoster = { you: bo.address, host: anna.address, players: [anna, bo] };
+  assertEquals((page.posted[0] as { relay?: RelayRoster }).relay, first);
+  page.answer({ type: 'started', fullscreen: false });
+  const running = await starting;
+  running.step();
+  assertEquals(page.posted.at(-1), { type: 'tick', datagrams: [] });
+
+  // Anna leaves: Bo hosts, and hears it with the next tick, once.
+  network.receive(controlFrame({ type: 'roster', you: bo.address, host: bo.address, players: [bo] }));
+  page.answer({ type: 'ticked', menu: false, fullscreen: false });
+  running.step();
+  assertEquals(page.posted.at(-1), { type: 'tick', datagrams: [], relay: { you: bo.address, host: bo.address, players: [bo] } });
+  page.answer({ type: 'ticked', menu: false, fullscreen: false });
+  running.step();
+  assertEquals(page.posted.at(-1), { type: 'tick', datagrams: [] });
+
+  // The worker's network has the roster from the start, and each one a tick brings, before its datagrams.
+  let booted: Boot | undefined;
+  const heard: string[] = [];
+  const scope = workerScope();
+  serveEngine({
+    boot(boot) {
+      booted = boot;
+      boot.network!.onRoster((roster) => heard.push(`${roster?.host} ${boot.network!.waiting(5000)}`));
+      boot.network!.open(5000);
+    },
+    tick: () => undefined,
+    frame: () => undefined,
+  }, scope.port);
+  scope.send({ ...START, relay: first });
+  await settle();
+  assertEquals(booted!.network!.relay, first);
+  scope.send({ type: 'tick', datagrams: [{ ip: 1, port: 5000, to: 5000, data: new Uint8Array([1]) }], relay: { you: bo.address, host: bo.address, players: [bo] } });
+  await settle();
+  assertEquals(heard, [`${bo.address} 0`]);
+  assertEquals(booted!.network!.relay?.host, bo.address);
+});
+
+Deno.test("a relayed game's own menus join a hosted game of its lobby and leave it, and its engine hears each", async () => {
+  const anna = { address: '10.66.0.2', seat: 'anna' };
+  const bo = { address: '10.66.0.3', seat: 'bo' };
+  const other: ServerInfo = { ...SERVER, id: 'z9q2', map: 'cave' };
+  // The lobby as the page keeps it: its games, and the network of the one joined.
+  const listeners = new Set<(servers: ServerInfo[]) => void>();
+  let list = [SERVER];
+  const joined = new RelayNetwork(() => undefined);
+  joined.receive(controlFrame({ type: 'roster', you: bo.address, host: anna.address, players: [anna, bo] }));
+  const opened: number[] = [];
+  const open = joined.open.bind(joined);
+  joined.open = (port: number) => (opened.push(port), open(port));
+  let left = 0;
+  const lobby: GameLobby = {
+    servers: () => list,
+    onServers: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+    join: (id) => id === SERVER.id ? Promise.resolve({ network: joined, server: SERVER }) : Promise.reject(new Error('the game is full')),
+    leave: () => void left++,
+  };
+  const page = pageWorker();
+  const starting = driveWorker(page.worker, { payload: null, controls: (post) => keyControls(post, { key: () => undefined }) }, { log: () => undefined, lobby }, {
+    width: 1,
+    height: 1,
+  });
+  const first = page.posted[0] as { online: boolean; lobby?: ServerInfo[]; joined?: ServerInfo };
+  assertEquals([first.online, first.lobby, first.joined], [true, [SERVER], undefined]);
+  page.answer({ type: 'started', fullscreen: false });
+  const running = await starting;
+  page.answer({ type: 'net-open', port: 5000 });
+
+  // A game hosted since is in the next tick, once.
+  list = [SERVER, other];
+  for (const listener of listeners) listener(list);
+  running.step();
+  assertEquals(page.posted.at(-1), { type: 'tick', datagrams: [], lobby: [SERVER, other] });
+
+  // Joined: its network has the game's sockets, and the next tick says the game and who plays.
+  page.answer({ type: 'lobby-join', id: SERVER.id });
+  await settle();
+  assertEquals(opened, [5000]);
+  page.answer({ type: 'ticked', menu: false, fullscreen: false });
+  running.step();
+  assertEquals(page.posted.at(-1), { type: 'tick', datagrams: [], joined: SERVER, relay: { you: bo.address, host: anna.address, players: [anna, bo] } });
+
+  // One that cannot be joined says why; leaving says the game plays in none.
+  page.answer({ type: 'lobby-join', id: other.id });
+  await settle();
+  page.answer({ type: 'ticked', menu: false, fullscreen: false });
+  running.step();
+  assertEquals(page.posted.at(-1), { type: 'tick', datagrams: [], failed: 'the game is full' });
+  page.answer({ type: 'lobby-leave' });
+  page.answer({ type: 'ticked', menu: false, fullscreen: false });
+  running.step();
+  assertEquals(page.posted.at(-1), { type: 'tick', datagrams: [], joined: null, relay: null });
+  assertEquals(left, 1);
+
+  // The worker's lobby and network hear the same, in order, before the tick's datagrams.
+  let booted: Boot | undefined;
+  const heard: string[] = [];
+  const scope = workerScope();
+  serveEngine({
+    boot(boot) {
+      booted = boot;
+      boot.lobby!.onServers((servers) => heard.push(`servers ${servers.length}`));
+      boot.lobby!.onJoined((server, failed) => heard.push(`joined ${server?.id} ${failed ?? ''} ${boot.network!.relay?.host}`));
+    },
+    tick: () => undefined,
+    frame: () => undefined,
+  }, scope.port);
+  scope.send({ ...START, online: true, lobby: [SERVER] });
+  await settle();
+  assertEquals([booted!.lobby!.servers, booted!.lobby!.joined, booted!.network!.relay], [[SERVER], undefined, undefined]);
+  booted!.lobby!.join(SERVER.id);
+  assertEquals(scope.told.at(-1), { type: 'lobby-join', id: SERVER.id });
+  scope.send({ type: 'tick', datagrams: [], lobby: [SERVER, other], joined: SERVER, relay: { you: bo.address, host: anna.address, players: [anna, bo] } });
+  await settle();
+  scope.send({ type: 'tick', datagrams: [], joined: null, relay: null });
+  await settle();
+  assertEquals(heard, ['servers 2', `joined ${SERVER.id}  ${anna.address}`, 'joined undefined  undefined']);
+  assertEquals(booted!.network!.relay, undefined);
+});
+
+Deno.test('a lazy file reads the pieces kept from earlier starts without a request, and keeps each piece it fetches', () => {
+  const data = new Uint8Array(10_000).map((_, i) => i % 251);
+  const requested: string[] = [];
+  const Original = globalThis.XMLHttpRequest;
+  // A stand-in for EiN answering range requests of `data`, as a worker's synchronous XHR sees it.
+  globalThis.XMLHttpRequest = class {
+    status = 0;
+    statusText = '';
+    response: ArrayBuffer = new ArrayBuffer(0);
+    responseType = '';
+    #range = '';
+    open() {}
+    setRequestHeader(_name: string, value: string) {
+      this.#range = value;
+    }
+    send() {
+      requested.push(this.#range);
+      const [start, end] = /bytes=(\d+)-(\d+)/.exec(this.#range)!.slice(1).map(Number);
+      this.status = 206;
+      this.response = data.slice(start, Math.min(end + 1, data.length)).buffer;
+    }
+    getResponseHeader() {
+      return `bytes 0-0/${data.length}`;
+    }
+  } as unknown as typeof XMLHttpRequest;
+  try {
+    const node = { usedBytes: 0, stream_ops: {} as { read: (s: unknown, b: Int8Array, o: number, l: number, p: number) => number } };
+    const fs = { mkdirTree() {}, writeFile() {}, lookupPath: () => ({ node }) } as unknown as EmscriptenFS;
+    const kept: [number, Uint8Array][] = [];
+    lazyFile(fs, '/game/data.grp', '/file/data.grp', data.length, 4096, {
+      pieces: new Map([[0, data.slice(0, 4096)]]),
+      keep: (index, bytes) => kept.push([index, bytes]),
+    });
+    const read = (position: number, length: number) => {
+      const buffer = new Int8Array(length);
+      node.stream_ops.read(null, buffer, 0, length, position);
+      return new Uint8Array(buffer.buffer);
+    };
+    assertEquals(read(100, 50), data.slice(100, 150));
+    assertEquals(requested, []);
+    assertEquals(read(8500, 100), data.slice(8500, 8600));
+    assertEquals(requested, ['bytes=8192-9999']);
+    assertEquals(kept.map(([index, bytes]) => [index, bytes.length]), [[2, 1808]]);
+  } finally {
+    globalThis.XMLHttpRequest = Original;
+  }
 });

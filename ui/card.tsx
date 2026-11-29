@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { GameEntry } from '../lib/api.ts';
 import type { GameAdapter, RunningGame } from './adapter.ts';
-import { useGameLoop } from './loop.ts';
-import { DEFAULT_FRAME, type FrameSize, frameWidth, stopGame } from './play.ts';
+import { useGameElement, useGameLoop } from './loop.ts';
+import { DEFAULT_FRAME, type FrameSize, frameWidth, gamesOf, stopGame } from './play.ts';
 
 /**
  * A dashboard card of a game module's: a game of `adapter`'s (the `game` search parameter, else the
@@ -33,7 +33,7 @@ export function DemoCard<G extends GameEntry>({ adapter }: { adapter: GameAdapte
     setRunning(null);
     setProblem(undefined);
     (async () => {
-      const installed = (await adapter.list()).filter((game) => game.state === 'installed');
+      const installed = (await gamesOf<G>(adapter.module)).filter((game) => game.state === 'installed');
       const game = id ? installed.find((each) => each.id === id) : installed[0];
       if (!game) {
         if (current) setProblem(id ? `There is no game ${id} here` : 'No games yet');
@@ -55,6 +55,8 @@ export function DemoCard<G extends GameEntry>({ adapter }: { adapter: GameAdapte
     };
   }, [adapter, id]);
 
+  const holder = useRef<HTMLDivElement>(null);
+  useGameElement(running, holder);
   useGameLoop(running, canvas, () => {
     // A game stopped before the loop let go of it is not the card's any more.
     if (owned.current !== running) return;
@@ -72,12 +74,14 @@ export function DemoCard<G extends GameEntry>({ adapter }: { adapter: GameAdapte
       data-game-state={problem ? 'error' : running ? 'running' : 'loading'}
     >
       {/* As large as the tile holds, at the frame's shape. */}
-      <canvas
-        ref={canvas}
-        width={drawn.width}
-        height={drawn.height}
-        style={{ width: frameWidth(shape), aspectRatio: `${shape.width} / ${shape.height}`, imageRendering: 'pixelated', display: 'block' }}
-      />
+      <Box ref={holder} pos='relative' style={{ width: frameWidth(shape), aspectRatio: `${shape.width} / ${shape.height}`, flex: 'none' }}>
+        <canvas
+          ref={canvas}
+          width={drawn.width}
+          height={drawn.height}
+          style={{ width: '100%', height: '100%', imageRendering: 'pixelated', display: running?.element ? 'none' : 'block' }}
+        />
+      </Box>
       {problem && <Text pos='absolute' c='gray.4' size='sm' ta='center' p='md' data-game-error>{problem}</Text>}
     </Box>
   );

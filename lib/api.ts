@@ -40,8 +40,7 @@ export type GameEntry = {
   path?: string;
   /**
    * What plays it, when the module has more than one engine (`rover`, `rover2`): a dropped file is
-   * offered to the games of the families its rule names, and an invitation's link is played with a
-   * game of the same family that has its map.
+   * offered to the games of the families its rule names.
    */
   family?: string;
   /** An installed game's maps by name (`level1`, `arena3`): what a game is hosted on, or started on. */
@@ -81,7 +80,7 @@ export type DropRule = {
   families?: string[];
 };
 
-/** How a module's games are played together: the modes a game is hosted in, how many may play, and which map a host is offered first. */
+/** How a module's games are played together: the modes a game is hosted in, how many may play and watch, and which map a host is offered first. */
 export type MultiplayerSpec = {
   /** What the modes are called, by what the module's server takes: `deathmatch` → `Deathmatch`. The first is the default. */
   modes: { value: string; label: string }[];
@@ -90,12 +89,47 @@ export type MultiplayerSpec = {
   /** The maps offered first when a game has them, in order; else the game's first. */
   defaultMaps?: string[];
   /**
+   * How many more than play a relayed game may join it to watch: the relay seats them too, and who
+   * of those seated plays and who watches is the module's engine's to say.
+   */
+  watchers?: number;
+  /**
    * How the players' datagrams travel: `server`, to a server the module's own service runs, which
    * answers each player (`GameServers` with the module's `ServerEngine`); `relay`, between the
    * players themselves, passed on by the games module's own service, for an engine whose players
    * play peer to peer.
    */
   transport: 'server' | 'relay';
+};
+
+/**
+ * A free game a module offers, in its drop-in's `offers`: what the Games page says of it, and where
+ * its release is and what of it is kept, for `games-fetch` to fetch it. An offer without `url` is
+ * fetched by the module's own `fetch` command, given its id.
+ */
+export type Offer = {
+  id: string;
+  title: string;
+  /** What the game is, and the bytes fetching it downloads. */
+  about: string;
+  download: number;
+  /** What plays it, as the module's list names its games' families. */
+  family?: string;
+  /** The release, which is checked against its SHA-256 before anything of it is kept. */
+  url?: string;
+  sha256?: string;
+  /**
+   * What of the release is kept: each a file or a folder, by its path in the module's folder (`to`)
+   * and, from a zip, its path in the zip (`from`); without `from`, the release itself, whole. One
+   * already there, one someone uploaded, is left as it is. The first is the game: it is offered
+   * while that is not there.
+   */
+  keep: { from?: string; to: string }[];
+  /**
+   * Whether what is kept is readable by everyone, the folders it is in too: something every game of
+   * the module plays on, which someone who opened a share link to a game reads beside it.
+   */
+  public?: boolean;
 };
 
 /** A game module's drop-in, `etc/games.d/games.json`. */
@@ -108,8 +142,10 @@ type GamesDropIn = {
   route: string;
   /** The command that lists its games (`GameEntry[]` with `--json`). */
   list: string;
-  /** The command that fetches an offered game, given its id; an administrator's, since it downloads. */
+  /** The command that fetches an offered game that has no `url`, given its id; an administrator's, since it downloads. */
   fetch?: string;
+  /** The free games it offers, which `games-fetch` fetches. */
+  offers?: Offer[];
   /** Where its games are, a folder in the household's shared home: drops with `place: 'module'` or `'own-folder'` go into it. */
   folder: string;
   drops?: DropRule[];
@@ -125,8 +161,11 @@ type GamesDropIn = {
  */
 export type GameModule = GamesDropIn & { name: string; help?: string };
 
-/** A game on the Games page: the entry and the module it is from. */
-export type CatalogGame = GameEntry & { module: string };
+/**
+ * A game on the Games page: the entry, the module it is from, and, for an installed game with a
+ * `path`, when it was added, as the node at its path was made (ISO 8601).
+ */
+export type CatalogGame = GameEntry & { module: string; added?: string };
 
 /**
  * What `games-list` answers: the game modules, their games, installed ones first, and what could
@@ -141,7 +180,7 @@ export type ServerPlayer = {
   frags?: number;
   /** Milliseconds a datagram takes there and back, as the server measures it. */
   ping?: number;
-  /** The seat they play from: the name of the account that connected, or `guest` for an invitation's, with `-2`, `-3` and on for another of the same. */
+  /** The seat they play from: the name of the account that connected, or `visitor` for a share link's, with `-2`, `-3` and on for another of the same. */
   seat?: string;
 };
 
@@ -151,16 +190,21 @@ export type ServerPlayer = {
  * `failed` with the reason.
  */
 export type ServerInfo = {
-  /** The server's folder's name in its module's servers folder. */
+  /** The server's folder's name in its game's servers folder. */
   id: string;
   module: string;
-  /** The game's id in its module, its title and family. */
+  /** The game's id in its module, where it is (its folder or its file), its title and family. */
   game: string;
+  path: string;
+  /** The game's servers folder, which the hosted game's own folder is in (`<servers>/<id>`). */
+  servers: string;
   title: string;
   family?: string;
   map: string;
   mode: string;
   maxPlayers: number;
+  /** How many more may join it to watch, the module's `multiplayer.watchers`. */
+  watchers?: number;
   /** Who hosted it, and when (ISO 8601). */
   startedBy: string;
   startedAt: string;
@@ -170,7 +214,7 @@ export type ServerInfo = {
 };
 
 /**
- * A way into a hosted game, as `games-join` and `games-invite` answer: the server's socket node,
+ * A way into a hosted game, as `games-join` answers: the server's socket node,
  * which a player's page connects to and carries their datagrams both ways over, and the address
  * their game connects to.
  */
@@ -184,14 +228,6 @@ export type Seat = {
   socket: string;
   address: string;
 };
-
-/**
- * A guest's way in, as `games-invite` answers: the seat, and the invitation that connects to its
- * socket from another EiN, until `expires` (ISO 8601). `link` is the invitation's path on this
- * EiN's own address, `/__invite/<token>`, followed by `#<module>:<family>:<game>:<map>`, each part
- * URI-encoded, which tells the guest's page which of its own games to play.
- */
-export type Invite = Seat & { link: string; expires: string };
 
 /** What `games-folders` did with a game module's folder: gave it an empty `processing` attribute (`kept`), found it had one (`already`), or found no folder (`missing`). */
 export type FolderKept = { module: string; folder: string; outcome: 'kept' | 'already' | 'missing' };

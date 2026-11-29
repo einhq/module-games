@@ -1,15 +1,17 @@
 /**
- * Playing together, as a game's page does it: hosting a game, joining one here, inviting a guest
- * from another EiN and accepting such an invitation, stopping a game, and the link a joined game is
- * played over, for either transport.
+ * Playing together, as a game's page does it: hosting a game, joining one, stopping a game, the
+ * network every server of a game is on for a game played against servers (`ServersNetwork`), the
+ * link a relayed game is played over, and the games hosted a relayed game's own menus join
+ * (`RelayLobby`).
  */
-import { fetchInvitation, NODE_SOCKET_CLOSE, type NodeSocketMode, openNodeSocket, shq } from '@ein/ui/lib';
+import { NODE_SOCKET_CLOSE, openNodeSocket, shq } from '@ein/ui/lib';
 import { execCommand } from '@ein/ui/signals';
-import type { Invite, Seat, ServerInfo } from '@games/api';
-import { addressNumber, Network, RelayNetwork, SERVER_ADDRESS, unframe } from '@games/net';
+import type { ServerInfo } from '@games/api';
+import type { GameLobby } from './adapter.ts';
+import { addressNumber, addressText, BROADCAST_ADDRESS, Network, RelayNetwork, SERVER_ADDRESS, serverSocket, unframe } from '@games/net';
 
 /** The games people host here, as `games-servers` lists them. */
-export const SERVERS_COMMAND = 'games-servers';
+const SERVERS_COMMAND = 'games-servers';
 
 /** How long a relayed game's player waits for the relay to seat them. */
 const SEAT_MS = 15_000;
@@ -19,84 +21,114 @@ export async function hostServer(module: string, game: string, map: string, maxP
   return await execCommand<ServerInfo>(`games-host ${shq(module)} ${shq(game)} ${shq(map)} --max ${maxPlayers} --mode ${shq(mode)}`);
 }
 
-/** The way into the hosted game `id` (`games-join`). */
-export async function joinServer(id: string): Promise<Seat> {
-  return await execCommand<Seat>(`games-join ${shq(id)}`);
-}
-
-/** Invite a guest from another EiN into the hosted game `id` (`games-invite`): the link, made whole with this EiN's origin. */
-export async function inviteToServer(id: string): Promise<Invite> {
-  const invite = await execCommand<Invite>(`games-invite ${shq(id)}`);
-  return { ...invite, link: new URL(invite.link, globalThis.location.origin).href };
-}
+/** The command that lists the games hosted of the game in the folder `game`, which a page asks again and again. */
+export const serversCommand = (game: string): string => `${SERVERS_COMMAND} --game ${shq(game)}`;
 
 /** Stop the hosted game `id` (`games-stop`), which drops everyone in it. */
 export async function stopServer(id: string): Promise<void> {
   await execCommand(`games-stop ${shq(id)}`);
 }
 
-/** What an invitation's link says of its game after `#`: `<module>:<family>:<game>:<map>`, as `games-invite` writes it. */
-export type InvitedGame = { module: string; family?: string; game: string; map: string };
+/**
+ * A connection to a relayed game held open: the `RelayNetwork` the game plays on, whose datagrams go
+ * both ways over it. `ended` settles with why when it closes, which the game's stopping does too;
+ * `close` lets go of it.
+ */
+export type Link = { network: RelayNetwork; ended: Promise<string>; close(): void };
 
-/** The game an invitation's link names, when it names one. */
-export function invitedGame(link: string): InvitedGame | undefined {
-  const at = link.indexOf('#');
-  if (at < 0) return undefined;
-  const parts = link.slice(at + 1).trim().split(':');
-  if (parts.length !== 4) return undefined;
-  let module: string, family: string, game: string, map: string;
-  try {
-    [module, family, game, map] = parts.map(decodeURIComponent);
-  } catch {
-    return undefined;
+/** How many datagrams wait for a server's link to open before the oldest is dropped, as the network drops it. */
+const OPENING_QUEUE = 64;
+
+/** A server on a `ServersNetwork`: its address there, and its link once the game has sent it anything. */
+type OnNetwork = { info: ServerInfo; address: number; socket?: WebSocket; waiting: Uint8Array[] };
+
+/**
+ * The network a game played against servers is given as it starts: every running server of the game
+ * is on it, each at an address of its own (`10.66.1.1`, `10.66.2.1` and on, kept while the game
+ * runs), so the game's own search for local games, a broadcast, reaches every one and hears each
+ * answer from its address, and connecting to an address plays on that server. A server's link is
+ * opened when the game first sends it anything, and closed when the server is no longer running or
+ * the network is closed, as the game stops; one that closed under it is opened again by the next
+ * datagram.
+ */
+export class ServersNetwork {
+  readonly network: Network;
+  readonly #servers = new Map<string, OnNetwork>();
+  readonly #byAddress = new Map<number, string>();
+  readonly #broadcast = addressNumber(BROADCAST_ADDRESS);
+  #next = 1;
+  #closed = false;
+
+  constructor() {
+    this.network = new Network((ip) => this.#route(ip));
   }
-  if (!module || !game || !map) return undefined;
-  return { module, ...(family ? { family } : {}), game, map };
+
+  /** The servers running now, as the page asks for them: one new comes on the network, one gone leaves it. */
+  update(servers: ServerInfo[]): void {
+    if (this.#closed) return;
+    const running = new Map(servers.filter((info) => info.state === 'running').map((info) => [info.id, info]));
+    for (const [id, server] of this.#servers) {
+      if (running.has(id)) continue;
+      server.socket?.close();
+      this.#servers.delete(id);
+      this.#byAddress.delete(server.address);
+    }
+    for (const [id, info] of running) {
+      const known = this.#servers.get(id);
+      if (known) {
+        known.info = info;
+        continue;
+      }
+      const address = addressNumber(SERVER_ADDRESS) + 256 * this.#next++;
+      this.#servers.set(id, { info, address, waiting: [] });
+      this.#byAddress.set(address, id);
+    }
+  }
+
+  /** The address the server `id` is at on the network, while it runs. */
+  addressOf(id: string): string | undefined {
+    const server = this.#servers.get(id);
+    return server && addressText(server.address);
+  }
+
+  /** Close every server's link; the network takes no more. */
+  close(): void {
+    this.#closed = true;
+    for (const server of this.#servers.values()) server.socket?.close();
+    this.#servers.clear();
+    this.#byAddress.clear();
+  }
+
+  /** Where a datagram for `ip` goes: every server for a broadcast, the server at `ip`, or nowhere. */
+  #route(ip: number): ((framed: Uint8Array) => void) | undefined {
+    if (ip === this.#broadcast) return (framed) => this.#servers.forEach((server) => this.#send(server, framed));
+    const id = this.#byAddress.get(ip);
+    const server = id === undefined ? undefined : this.#servers.get(id);
+    return server && ((framed) => this.#send(server, framed));
+  }
+
+  /** Send `framed` up `server`'s link, opening it first when it is not open. */
+  #send(server: OnNetwork, framed: Uint8Array): void {
+    if (this.#closed) return;
+    if (server.socket?.readyState === WebSocket.OPEN) return server.socket.send(framed as Uint8Array<ArrayBuffer>);
+    if (server.waiting.length >= OPENING_QUEUE) server.waiting.shift();
+    server.waiting.push(framed.slice());
+    if (server.socket) return;
+    const socket = openNodeSocket(serverSocket(server.info.servers, server.info.id), 'rw');
+    server.socket = socket;
+    socket.addEventListener('open', () => {
+      for (const waiting of server.waiting.splice(0)) socket.send(waiting as Uint8Array<ArrayBuffer>);
+    }, { once: true });
+    socket.addEventListener('message', (event) => {
+      const datagram = unframe(new Uint8Array(event.data as ArrayBuffer));
+      if (datagram) this.network.deliver(server.address, datagram);
+    });
+    socket.addEventListener('close', () => {
+      if (server.socket === socket) server.socket = undefined;
+      server.waiting = [];
+    }, { once: true });
+  }
 }
-
-/** Whether an invitation's `link` still connects to a game; the EiN it is from, by its host. Throws why not. */
-export async function checkInvitation(link: string): Promise<string> {
-  const invitation = await fetchInvitation(link);
-  if (!invitation.nodes.some((node) => node.mode === 'rw')) throw new Error('The invitation does not connect to a game.');
-  return new URL(invitation.origin).host;
-}
-
-/** Opens a socket on a node: `openNodeSocket` on this instance's own. */
-type OpenSocket = (path: string, mode: NodeSocketMode) => WebSocket;
-
-/** A game joined, here or with an invitation on another EiN, and how its socket is opened. */
-export type Joined = { seat: Seat; open?: OpenSocket };
-
-/**
- * The game an invitation's `link` connects to on the EiN it is from, played with this EiN's game
- * `invited` names, and how its socket is opened there: with the invitation's token, from this page.
- */
-export async function acceptInvitation(link: string, invited: InvitedGame): Promise<Joined> {
-  const invitation = await fetchInvitation(link);
-  const socket = invitation.nodes.find((node) => node.mode === 'rw');
-  if (!socket) throw new Error('the invitation does not connect to a game');
-  const server = /\/servers\/[^/]+\/([^/]+)\/socket$/.exec(socket.path)?.[1] ?? new URL(invitation.origin).host;
-  return {
-    seat: {
-      server,
-      module: invited.module,
-      game: invited.game,
-      title: invited.game,
-      ...(invited.family ? { family: invited.family } : {}),
-      map: invited.map,
-      socket: socket.path,
-      address: SERVER_ADDRESS,
-    },
-    open: (path, mode) => openNodeSocket(path, mode, { origin: invitation.origin, invite: invitation.token }),
-  };
-}
-
-/**
- * A connection to a hosted game held open: the network the game plays on, whose datagrams go both
- * ways over it, a `RelayNetwork` for a relayed game. `ended` settles with why when it closes, which
- * the game's stopping does too; `close` lets go of it.
- */
-export type Link = { network: Network; ended: Promise<string>; close(): void };
 
 /** Wait until `socket` is open; rejects with why when it closes first. */
 function opened(socket: WebSocket): Promise<void> {
@@ -110,32 +142,22 @@ function opened(socket: WebSocket): Promise<void> {
 function closedWhy(event: CloseEvent, unavailable: string): string {
   if (event.code === NODE_SOCKET_CLOSE.unavailable) return unavailable;
   if (event.code === NODE_SOCKET_CLOSE.ended) return 'the game stopped';
-  if (event.code === NODE_SOCKET_CLOSE.gone) return 'its invitation ran out';
+  if (event.code === NODE_SOCKET_CLOSE.gone) return 'the link to the game was turned off';
   return event.reason || `the connection to the game closed (${event.code})`;
 }
 
 /**
- * Connect to `seat`'s socket over a WebSocket, as the network the game plays on. A game played
- * against a server (`server`) sends every datagram to it, whatever address it is for, since the link
- * reaches only it. A relayed game (`relay`) sends each to the player it is for, and the link is
- * answered once the relay has seated the player, so the network knows its own address and who plays.
+ * Connect to the relayed game `info` over a WebSocket to its socket, as the network the game plays
+ * on: each datagram goes to the player it is for, and the link is answered once the relay has seated
+ * the player, so the network knows its own address and who plays.
  */
-export async function openLink(seat: Seat, transport: 'server' | 'relay', open: OpenSocket = openNodeSocket): Promise<Link> {
-  const socket = open(seat.socket, 'rw');
+export async function openRelay(info: ServerInfo): Promise<Link> {
+  const socket = openNodeSocket(serverSocket(info.servers, info.id), 'rw');
   await opened(socket);
   const send = (framed: Uint8Array) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(framed as Uint8Array<ArrayBuffer>);
   };
   const ended = new Promise<string>((resolve) => socket.addEventListener('close', (event) => resolve(closedWhy(event, 'the game stopped')), { once: true }));
-  if (transport === 'server') {
-    const network = new Network(() => send);
-    const server = addressNumber(SERVER_ADDRESS);
-    socket.addEventListener('message', (event) => {
-      const datagram = unframe(new Uint8Array(event.data as ArrayBuffer));
-      if (datagram) network.deliver(server, datagram);
-    });
-    return { network, ended, close: () => socket.close() };
-  }
   const network = new RelayNetwork(send);
   socket.addEventListener('message', (event) => network.receive(new Uint8Array(event.data as ArrayBuffer)));
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -152,4 +174,67 @@ export async function openLink(seat: Seat, transport: 'server' | 'relay', open: 
     clearTimeout(timer);
   }
   return { network, ended, close: () => socket.close() };
+}
+
+/** What of a hosted game a lobby's listener hears a change of: which it is, its state, map and players. */
+const shownOf = (servers: ServerInfo[]): string => JSON.stringify(servers.map(({ id, state, map, mode, players }) => [id, state, map, mode, players.length]));
+
+/**
+ * The games hosted of a relayed game, for its own menus (`GameLobby`): the running ones, as the page
+ * hears them (`update`), and the link to the one played in, which `played` hears of as it changes,
+ * the link and the game, or nothing once left. A link the game started on is `adopt`ed, so leaving
+ * leaves it too.
+ */
+export class RelayLobby implements GameLobby {
+  #servers: ServerInfo[] = [];
+  #shown = '';
+  readonly #listeners = new Set<(servers: ServerInfo[]) => void>();
+  #link?: Link;
+
+  constructor(private readonly played: (link?: Link, server?: ServerInfo) => void, servers: ServerInfo[] = []) {
+    this.update(servers);
+  }
+
+  /** The games hosted now, as the page asked for them: the running ones are the lobby's. */
+  update(servers: ServerInfo[]): void {
+    const running = servers.filter((info) => info.state === 'running');
+    const shown = shownOf(running);
+    this.#servers = running;
+    if (shown === this.#shown) return;
+    this.#shown = shown;
+    for (const listener of this.#listeners) listener(running);
+  }
+
+  servers(): ServerInfo[] {
+    return this.#servers;
+  }
+
+  onServers(listener: (servers: ServerInfo[]) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** The link the game started on, in the hosted game `server`. */
+  adopt(link: Link, server: ServerInfo): void {
+    this.#link = link;
+    this.played(link, server);
+  }
+
+  async join(id: string): Promise<{ network: RelayNetwork; server: ServerInfo }> {
+    this.leave();
+    const server = this.#servers.find((info) => info.id === id);
+    if (!server) throw new Error(`no game ${id} is running`);
+    const link = await openRelay(server);
+    this.#link = link;
+    this.played(link, server);
+    return { network: link.network, server };
+  }
+
+  leave(): void {
+    const link = this.#link;
+    if (!link) return;
+    this.#link = undefined;
+    this.played();
+    link.close();
+  }
 }

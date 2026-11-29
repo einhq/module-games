@@ -4,8 +4,8 @@
  * as the caller. The games module names no game module itself.
  */
 
-import type { Command } from '@ein/client';
-import type { CatalogGame, DropRule, GameEntry, GameModule, GamesCatalog, MultiplayerSpec } from './api.ts';
+import { type Command, shq } from '@ein/client';
+import type { CatalogGame, DropRule, GameEntry, GameModule, GamesCatalog, MultiplayerSpec, Offer } from './api.ts';
 
 /** Where the game modules' drop-ins are, a folder each. */
 const DROP_INS = '/etc/games.d';
@@ -74,7 +74,7 @@ const readRule = (raw: unknown, index: number): DropRule | string => {
 /** How the module plays together, `raw`, or what is wrong with it. */
 const readMultiplayer = (raw: unknown): MultiplayerSpec | string => {
   if (!isRecord(raw)) return 'multiplayer is not an object';
-  const { modes, maxPlayers, defaultPlayers, defaultMaps, transport } = raw;
+  const { modes, maxPlayers, defaultPlayers, defaultMaps, watchers, transport } = raw;
   if (!Array.isArray(modes) || modes.length === 0 || !modes.every((mode) => isRecord(mode) && isText(mode.value) && isText(mode.label))) {
     return 'multiplayer: modes is a list of {value, label}';
   }
@@ -82,11 +82,13 @@ const readMultiplayer = (raw: unknown): MultiplayerSpec | string => {
   if (!isCount(defaultPlayers) || defaultPlayers < 2 || defaultPlayers > maxPlayers) return 'multiplayer: defaultPlayers is a whole number from 2 to maxPlayers';
   if (defaultMaps !== undefined && !isTexts(defaultMaps)) return 'multiplayer: defaultMaps is a list of names';
   if (transport !== 'server' && transport !== 'relay') return 'multiplayer: transport is server or relay';
+  if (watchers !== undefined && (!isCount(watchers) || transport !== 'relay')) return 'multiplayer: watchers is a whole number, for a relayed game';
   return {
     modes: modes.map((mode) => ({ value: mode.value as string, label: mode.label as string })),
     maxPlayers,
     defaultPlayers,
     ...(defaultMaps ? { defaultMaps } : {}),
+    ...(watchers ? { watchers } : {}),
     transport,
   };
 };
@@ -97,7 +99,7 @@ const readMultiplayer = (raw: unknown): MultiplayerSpec | string => {
  */
 export function readDropIn(module: string, json: unknown): GameModule | string {
   if (!isRecord(json)) return 'games.json is not an object';
-  const { title, icon, route, list, fetch, folder, drops, multiplayer } = json;
+  const { title, icon, route, list, fetch, folder, drops, multiplayer, offers } = json;
   if (!isText(title)) return 'title is missing';
   if (icon !== undefined && !isText(icon)) return 'icon is a name or a path';
   if (!isText(route) || !route.startsWith('/') || route.includes('?') || route.includes('#') || (route.length > 1 && route.endsWith('/'))) {
@@ -126,7 +128,58 @@ export function readDropIn(module: string, json: unknown): GameModule | string {
     if (typeof spec === 'string') return spec;
     found.multiplayer = spec;
   }
+  if (offers !== undefined) {
+    if (!Array.isArray(offers)) return 'offers is a list of free games';
+    const read: Offer[] = [];
+    for (const raw of offers) {
+      const offer = readOffer(raw);
+      if (typeof offer === 'string') return offer;
+      if (read.some((each) => each.id === offer.id)) return `offers: ${offer.id} is offered twice`;
+      read.push(offer);
+    }
+    found.offers = read;
+  }
   return found;
+}
+
+/** A path in a folder: relative, without `.` or `..` parts. */
+const isInside = (path: unknown): path is string => isText(path) && !path.startsWith('/') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+
+/** An offer of a drop-in's, or what is wrong with it. */
+function readOffer(raw: unknown): Offer | string {
+  if (!isRecord(raw)) return 'an offer is not an object';
+  const { id, title, about, download, family, url, sha256, keep, public: open } = raw;
+  if (!isText(id) || id.includes('/')) return 'an offer has no id';
+  if (!isText(title) || !isText(about)) return `offers: ${id} has no title or about`;
+  if (!isCount(download)) return `offers: ${id}'s download is its bytes`;
+  if (family !== undefined && !isText(family)) return `offers: ${id}'s family is a name`;
+  if ((url === undefined) !== (sha256 === undefined)) return `offers: ${id} has both a url and its sha256, or neither`;
+  if (url !== undefined && (!isText(url) || !/^https:\/\//.test(url))) return `offers: ${id}'s url is an https address`;
+  if (sha256 !== undefined && (!isText(sha256) || !/^[0-9a-f]{64}$/.test(sha256))) return `offers: ${id}'s sha256 is 64 hexadecimal digits`;
+  if (!Array.isArray(keep) || keep.length === 0) return `offers: ${id} keeps something`;
+  const kept: Offer['keep'] = [];
+  for (const each of keep) {
+    if (!isRecord(each) || !isInside(each.to) || (each.from !== undefined && !isInside(each.from))) return `offers: ${id} keeps paths in the module's folder and its zip`;
+    kept.push(each.from === undefined ? { to: each.to } : { from: each.from, to: each.to });
+  }
+  if (kept.filter((each) => each.from === undefined).length > (kept.length === 1 ? 1 : 0)) return `offers: ${id} keeps the release whole, or files of its zip`;
+  if (open !== undefined && typeof open !== 'boolean') return `offers: ${id}'s public is true or false`;
+  const offer: Offer = { id, title, about, download, keep: kept };
+  if (family !== undefined) offer.family = family;
+  if (open) offer.public = true;
+  if (url !== undefined && sha256 !== undefined) Object.assign(offer, { url, sha256 });
+  return offer;
+}
+
+/** The game module `name`, as its drop-in says, or what is wrong with it. */
+export async function readModule(cmd: Command, name: string): Promise<GameModule | string> {
+  let json: unknown;
+  try {
+    json = JSON.parse(await readText(cmd, `${DROP_INS}/${name}/${DROP_IN}`));
+  } catch (error) {
+    return error instanceof SyntaxError ? `${name}: ${DROP_IN} is not JSON: ${error.message}` : `${name} is no game module: it has no ${DROP_INS}/${name}/${DROP_IN}`;
+  }
+  return readDropIn(name, json);
 }
 
 /** The text of the file at `path`. */
@@ -188,12 +241,26 @@ export function readEntry(raw: unknown): GameEntry | string {
 }
 
 /**
- * The games of `module`, as its list command answers them run as the caller in JSON mode. Entries
- * that are not games, or repeat an id, are left out and said in `problems`. Throws when the command
- * fails or does not answer a list.
+ * Whether `path` is a game's path in `folder`, as a share link to a game is: below it, each part
+ * neither empty nor hidden, `..` and `.` among them.
  */
-export async function listGames(cmd: Command, module: GameModule, problems: string[] = []): Promise<GameEntry[]> {
-  const result = await cmd.execute(`JSON_OUTPUT=1 ${module.list}`);
+export const inFolder = (folder: string, path: string): boolean =>
+  path.startsWith(`${folder}/`) && path.slice(folder.length + 1).split('/').every((part) => part !== '' && !part.startsWith('.'));
+
+/**
+ * The games of `module`, as its list command answers them run as the caller in JSON mode, each as
+ * it answered it (`raw`, with all the module's own page needs) and as a `GameEntry`; with `path`,
+ * only the game at that path, which the command is given. Entries that are not games, or repeat an
+ * id, are left out and said in `problems`. Throws when the command fails or does not answer a list.
+ */
+export async function moduleGames(
+  cmd: Command,
+  module: GameModule,
+  problems: string[] = [],
+  path?: string,
+): Promise<{ entry: GameEntry; raw: Record<string, unknown> }[]> {
+  const command = path === undefined ? module.list : `${module.list} ${shq(path)}`;
+  const result = await cmd.execute(`JSON_OUTPUT=1 ${command}`);
   if (result.code !== 0) throw new Error(`${module.list} failed: ${result.stderr.trim() || `exit status ${result.code}`}`);
   let answer: unknown;
   try {
@@ -202,14 +269,19 @@ export async function listGames(cmd: Command, module: GameModule, problems: stri
     throw new Error(`${module.list} did not answer JSON`);
   }
   if (!Array.isArray(answer)) throw new Error(`${module.list} did not answer a list`);
-  const games: GameEntry[] = [];
+  const games: { entry: GameEntry; raw: Record<string, unknown> }[] = [];
   for (const raw of answer) {
     const entry = readEntry(raw);
     if (typeof entry === 'string') problems.push(`${module.name}: ${entry}`);
-    else if (games.some((game) => game.id === entry.id)) problems.push(`${module.name}: ${entry.id} is listed twice`);
-    else games.push(entry);
+    else if (games.some((game) => game.entry.id === entry.id)) problems.push(`${module.name}: ${entry.id} is listed twice`);
+    else games.push({ entry, raw: raw as Record<string, unknown> });
   }
   return games;
+}
+
+/** The games of `module` as `GameEntry`s, as its list command answers them (`moduleGames`). */
+export async function listGames(cmd: Command, module: GameModule, problems: string[] = []): Promise<GameEntry[]> {
+  return (await moduleGames(cmd, module, problems)).map((game) => game.entry);
 }
 
 /** `games` in the order of the Games page: installed first, then by their module's title, then by their own. */
@@ -222,6 +294,14 @@ export function byShelf(games: CatalogGame[], modules: GameModule[]): CatalogGam
   );
 }
 
+/** `game` with when it was added, its path's node's creation time, when it is installed at a path the caller can read. */
+const withAdded = async (cmd: Command, game: CatalogGame): Promise<CatalogGame> => {
+  if (game.state !== 'installed' || !game.path) return game;
+  const node = await cmd.sys.vfs.get(cmd.access, game.path).catch(() => undefined);
+  const at = node?.props.birthtime?.timestamp;
+  return at ? { ...game, added: new Date(at).toISOString() } : game;
+};
+
 /**
  * Every game module, every game each lists, and what could not be read: a drop-in that is wrong,
  * a list command that failed, an entry that is not a game. A module whose list fails lists no games.
@@ -232,7 +312,7 @@ export async function readCatalog(cmd: Command): Promise<GamesCatalog> {
     const found: string[] = [];
     try {
       const games = await listGames(cmd, module, found);
-      return { games: games.map((game): CatalogGame => ({ ...game, module: module.name })), found };
+      return { games: await Promise.all(games.map((game) => withAdded(cmd, { ...game, module: module.name }))), found };
     } catch (error) {
       return { games: [], found: [...found, `${module.name}: ${error instanceof Error ? error.message : String(error)}`] };
     }

@@ -2,7 +2,8 @@ import { Box, Group, Kbd, Stack, Text, UnstyledButton } from '@mantine/core';
 import { Dialog, TablerIcon } from '@ein/ui/components';
 import { useEffect, useState } from 'react';
 import type { GameEntry } from '../lib/api.ts';
-import type { GameKeys } from './adapter.ts';
+import type { GameKeys, KeptFiles } from './adapter.ts';
+import { useMedia } from './touch.tsx';
 
 /** The widest and the narrowest the keys' panel is drawn in the header, which the title and the lines under it keep clear of. */
 export const KEYS_PANEL_MAX = 560;
@@ -15,17 +16,7 @@ export const KEYS_PANEL_MIN_HEADER = 1100;
 type FullscreenButton = { disabled: boolean; toggle(): void };
 
 /** Whether the page is likely played with a keyboard: it has a mouse, which hovers. */
-export function useKeyboard(): boolean {
-  const [query] = useState(() => globalThis.matchMedia?.('(hover: hover) and (pointer: fine)'));
-  const [matches, setMatches] = useState(query?.matches ?? true);
-  useEffect(() => {
-    if (!query) return;
-    const onChange = () => setMatches(query.matches);
-    query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
-  }, [query]);
-  return matches;
-}
+export const useKeyboard = (): boolean => useMedia('(hover: hover) and (pointer: fine)', true);
 
 /** A ref to give an element, and its width as it changes: 0 while no element has it, also one drawn after the first render. */
 export function useWidth(): [(node: HTMLElement | null) => void, number] {
@@ -81,7 +72,9 @@ function KeyRows({ keys, fullscreen }: { keys: GameKeys<never>; fullscreen?: Ful
  * player's keys on it, to look at, a divider, and the rows of the other keys, F11's the fullscreen
  * button. A dark panel of its own, so it reads over any cover.
  */
-export function KeysPanel<G extends GameEntry>({ keys, game, width, fullscreen }: { keys: GameKeys<G>; game: G; width: number; fullscreen: FullscreenButton }) {
+export function KeysPanel<G extends GameEntry>(
+  { keys, game, kept, width, fullscreen }: { keys: GameKeys<G>; game: G; kept: KeptFiles; width: number; fullscreen: FullscreenButton },
+) {
   const { Pad } = keys;
   return (
     <Box
@@ -100,7 +93,7 @@ export function KeysPanel<G extends GameEntry>({ keys, game, width, fullscreen }
       }}
     >
       <Box style={{ flex: 1, minWidth: 0 }}>
-        <Pad game={game} editable={false} />
+        <Pad game={game} editable={false} kept={kept} />
       </Box>
       <Box style={{ alignSelf: 'stretch', width: 1, margin: '4px 0', background: 'rgba(255, 255, 255, 0.16)' }} />
       <KeyRows keys={keys as GameKeys<never>} fullscreen={fullscreen} />
@@ -109,12 +102,12 @@ export function KeysPanel<G extends GameEntry>({ keys, game, width, fullscreen }
 }
 
 /** Keys, which ⋮ opens: the game's controller, to change the keys in, and the rows of the other keys. */
-export function KeysDialog<G extends GameEntry>({ keys, game, opened, onClose }: { keys: GameKeys<G>; game: G; opened: boolean; onClose(): void }) {
+export function KeysDialog<G extends GameEntry>({ keys, game, kept, opened, onClose }: { keys: GameKeys<G>; game: G; kept: KeptFiles; opened: boolean; onClose(): void }) {
   const { Pad } = keys;
   return (
     <Dialog opened={opened} onClose={onClose} title='Keys' icon='keyboard' size='md'>
       <Stack gap='md' data-game-keys-dialog>
-        <Pad game={game} editable />
+        <Pad game={game} editable kept={kept} />
         <Group justify='center'>
           <KeyRows keys={keys as GameKeys<never>} />
         </Group>

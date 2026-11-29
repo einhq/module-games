@@ -16,7 +16,8 @@ at each animation frame and paints what it answers. Games gives both ends: `@gam
 (`startWorkerGame`) starts the worker from the module's adapter and drives it as the page's
 `RunningGame`, and `@games/engine` (`serveEngine`, with helpers for an engine built with
 Emscripten) runs the engine in the worker. The engine reads the game's files from EiN as it asks,
-with synchronous range requests, draws on an `OffscreenCanvas`, and mixes its sound for the page to
+with synchronous range requests, the pieces read kept in the browser's IndexedDB for its next
+start, draws on an `OffscreenCanvas`, and mixes its sound for the page to
 play. Everything goes by `postMessage`, without shared memory, and the engine has a platform layer
 of its own rather than SDL, whose browser port needs the page's DOM. How to write one is on
 [einhq.eu](https://einhq.eu/docs/develop/modules.html#offer-games).
