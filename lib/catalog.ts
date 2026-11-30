@@ -6,6 +6,7 @@
 
 import { type Command, shq } from '@ein/client';
 import type { CatalogGame, DropRule, GameEntry, GameModule, GamesCatalog, MultiplayerSpec, Offer } from './api.ts';
+import { shelvesOf } from './shelves.ts';
 
 /** Where the game modules' drop-ins are, a folder each. */
 const DROP_INS = '/etc/games.d';
@@ -20,6 +21,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
 const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
+/** Whether `raw` is a list of at least one `{value, label}`, as a drop-in's modes and skills are. */
+const isChoices = (raw: unknown): raw is { value: string; label: string }[] =>
+  Array.isArray(raw) && raw.length > 0 && raw.every((choice) => isRecord(choice) && isText(choice.value) && isText(choice.label));
+/** The `{value, label}` of each of `list`, without anything else a drop-in gave them. */
+const choices = (list: { value: string; label: string }[]) => list.map(({ value, label }) => ({ value, label }));
 /** A folder under a game's own: relative, without `.` or `..` parts. */
 const isSubfolder = (value: unknown): value is string =>
   isText(value) && !value.startsWith('/') && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
@@ -74,21 +80,42 @@ const readRule = (raw: unknown, index: number): DropRule | string => {
 /** How the module plays together, `raw`, or what is wrong with it. */
 const readMultiplayer = (raw: unknown): MultiplayerSpec | string => {
   if (!isRecord(raw)) return 'multiplayer is not an object';
-  const { modes, maxPlayers, defaultPlayers, defaultMaps, watchers, transport } = raw;
-  if (!Array.isArray(modes) || modes.length === 0 || !modes.every((mode) => isRecord(mode) && isText(mode.value) && isText(mode.label))) {
-    return 'multiplayer: modes is a list of {value, label}';
-  }
+  const { modes, maxPlayers, defaultPlayers, defaultMaps, watchers, bots, limits, transport } = raw;
+  if (!isChoices(modes)) return 'multiplayer: modes is a list of {value, label}';
   if (!isCount(maxPlayers) || maxPlayers < 2) return 'multiplayer: maxPlayers is a whole number from 2';
   if (!isCount(defaultPlayers) || defaultPlayers < 2 || defaultPlayers > maxPlayers) return 'multiplayer: defaultPlayers is a whole number from 2 to maxPlayers';
   if (defaultMaps !== undefined && !isTexts(defaultMaps)) return 'multiplayer: defaultMaps is a list of names';
   if (transport !== 'server' && transport !== 'relay') return 'multiplayer: transport is server or relay';
   if (watchers !== undefined && (!isCount(watchers) || transport !== 'relay')) return 'multiplayer: watchers is a whole number, for a relayed game';
+  const skills = isRecord(bots) && isChoices(bots.skills) ? choices(bots.skills) : undefined;
+  if (bots !== undefined && !skills) return 'multiplayer: bots is {skills}, a list of {value, label}';
+  const botModes = isRecord(bots) ? bots.modes : undefined;
+  if (botModes !== undefined && !(isTexts(botModes) && botModes.every((mode) => modes.some((found) => found.value === mode)))) {
+    return "multiplayer: bots' modes are a list of the modes' values";
+  }
+  if (limits !== undefined) {
+    if (!isRecord(limits) || !(limits.frags === true || limits.minutes === true)) return 'multiplayer: limits is {frags, minutes}, at least one of them true';
+    if ([limits.frags, limits.minutes].some((each) => each !== undefined && typeof each !== 'boolean')) return 'multiplayer: limits says frags and minutes as true or false';
+    if (limits.modes !== undefined && !(isTexts(limits.modes) && limits.modes.every((mode) => modes.some((found) => found.value === mode)))) {
+      return "multiplayer: limits' modes are a list of the modes' values";
+    }
+  }
   return {
-    modes: modes.map((mode) => ({ value: mode.value as string, label: mode.label as string })),
+    modes: choices(modes),
     maxPlayers,
     defaultPlayers,
     ...(defaultMaps ? { defaultMaps } : {}),
     ...(watchers ? { watchers } : {}),
+    ...(skills ? { bots: { skills, ...(botModes ? { modes: botModes } : {}) } } : {}),
+    ...(isRecord(limits)
+      ? {
+        limits: {
+          ...(limits.frags ? { frags: true } : {}),
+          ...(limits.minutes ? { minutes: true } : {}),
+          ...(limits.modes ? { modes: limits.modes as string[] } : {}),
+        },
+      }
+      : {}),
     transport,
   };
 };
@@ -99,7 +126,7 @@ const readMultiplayer = (raw: unknown): MultiplayerSpec | string => {
  */
 export function readDropIn(module: string, json: unknown): GameModule | string {
   if (!isRecord(json)) return 'games.json is not an object';
-  const { title, icon, route, list, fetch, folder, drops, multiplayer, offers } = json;
+  const { title, icon, route, list, fetch, folder, drops, multiplayer, offers, shelf } = json;
   if (!isText(title)) return 'title is missing';
   if (icon !== undefined && !isText(icon)) return 'icon is a name or a path';
   if (!isText(route) || !route.startsWith('/') || route.includes('?') || route.includes('#') || (route.length > 1 && route.endsWith('/'))) {
@@ -113,6 +140,8 @@ export function readDropIn(module: string, json: unknown): GameModule | string {
   const found: GameModule = { name: module, title, route, list, folder };
   if (icon !== undefined) found.icon = icon;
   if (fetch !== undefined) found.fetch = fetch;
+  if (shelf !== undefined && typeof shelf !== 'boolean') return 'shelf is true or false';
+  if (shelf) found.shelf = true;
   if (drops !== undefined) {
     if (!Array.isArray(drops)) return 'drops is a list of rules';
     const rules: DropRule[] = [];
@@ -237,6 +266,8 @@ export function readEntry(raw: unknown): GameEntry | string {
   if (isTexts(raw.maps)) entry.maps = raw.maps;
   if (typeof raw.hostable === 'boolean') entry.hostable = raw.hostable;
   if (typeof raw.sealed === 'boolean') entry.sealed = raw.sealed;
+  if (typeof raw.bots === 'boolean') entry.bots = raw.bots;
+  if (typeof raw.limits === 'boolean') entry.limits = raw.limits;
   return entry;
 }
 
@@ -294,32 +325,58 @@ export function byShelf(games: CatalogGame[], modules: GameModule[]): CatalogGam
   );
 }
 
-/** `game` with when it was added, its path's node's creation time, when it is installed at a path the caller can read. */
-const withAdded = async (cmd: Command, game: CatalogGame): Promise<CatalogGame> => {
-  if (game.state !== 'installed' || !game.path) return game;
-  const node = await cmd.sys.vfs.get(cmd.access, game.path).catch(() => undefined);
-  const at = node?.props.birthtime?.timestamp;
-  return at ? { ...game, added: new Date(at).toISOString() } : game;
-};
+/**
+ * When each installed game at a path the caller can read was added, its node's creation time (ISO
+ * 8601), by its path: one read of the folders the games are in.
+ */
+async function addedOf(cmd: Command, games: CatalogGame[]): Promise<Map<string, string>> {
+  const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
+  const parents = [...new Set(games.flatMap((game) => game.state === 'installed' && game.path ? [parentOf(game.path)] : []))];
+  const added = new Map<string, string>();
+  const listings = await cmd.sys.vfs.childrenMany(cmd.access, parents, { follow: false });
+  listings.forEach((listing, index) => {
+    if (listing.status !== 'fulfilled') return;
+    for (const child of listing.value) {
+      const at = child.node.props.birthtime?.timestamp;
+      if (at) added.set(`${parents[index] === '/' ? '' : parents[index]}/${child.name}`, new Date(at).toISOString());
+    }
+  });
+  return added;
+}
 
 /**
  * Every game module, every game each lists, and what could not be read: a drop-in that is wrong,
  * a list command that failed, an entry that is not a game. A module whose list fails lists no games.
+ * An installed game at a path has when it was added, and one of a module with `shelf` the shelves
+ * it is on (`shelvesOf`).
  */
 export async function readCatalog(cmd: Command): Promise<GamesCatalog> {
   const { modules, problems } = await readModules(cmd);
-  const listed = await Promise.all(modules.map(async (module) => {
-    const found: string[] = [];
-    try {
-      const games = await listGames(cmd, module, found);
-      return { games: await Promise.all(games.map((game) => withAdded(cmd, { ...game, module: module.name }))), found };
-    } catch (error) {
-      return { games: [], found: [...found, `${module.name}: ${error instanceof Error ? error.message : String(error)}`] };
-    }
-  }));
+  const [listed, shelves] = await Promise.all([
+    Promise.all(modules.map(async (module) => {
+      const found: string[] = [];
+      try {
+        const games = await listGames(cmd, module, found);
+        return { games: games.map((game): CatalogGame => ({ ...game, module: module.name })), found };
+      } catch (error) {
+        return { games: [], found: [...found, `${module.name}: ${error instanceof Error ? error.message : String(error)}`] };
+      }
+    })),
+    shelvesOf(cmd, modules),
+  ]);
+  const games = listed.flatMap((each) => each.games);
+  const added = await addedOf(cmd, games);
+  const shelved = new Set(modules.filter((module) => module.shelf).map((module) => module.name));
   return {
     modules,
-    games: byShelf(listed.flatMap((each) => each.games), modules),
+    games: byShelf(
+      games.map((game) => {
+        const at = game.path && added.get(game.path);
+        const on = shelved.has(game.module) && game.state === 'installed' && game.path ? shelves.get(game.path) : undefined;
+        return { ...game, ...(at ? { added: at } : {}), ...(on ? { shelves: on } : {}) };
+      }),
+      modules,
+    ),
     problems: [...problems, ...listed.flatMap((each) => each.found)],
   };
 }

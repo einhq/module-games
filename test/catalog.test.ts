@@ -31,9 +31,44 @@ Deno.test('a whole drop-in is the module, named, its hex in lower case', () => {
   assertEquals(module.multiplayer?.transport, 'relay');
 });
 
+Deno.test("a drop-in's bots are their skills, each its value and label alone", () => {
+  const skills = [{ value: 'easy', label: 'Easy', hint: 'x' }, { value: 'hard', label: 'Hard' }];
+  const module = readDropIn('blocks', { ...DROP_IN, multiplayer: { ...DROP_IN.multiplayer, bots: { skills } } }) as GameModule;
+  assertEquals(module.multiplayer?.bots, { skills: [{ value: 'easy', label: 'Easy' }, { value: 'hard', label: 'Hard' }] });
+  assertEquals((readDropIn('blocks', DROP_IN) as GameModule).multiplayer?.bots, undefined);
+});
+
+Deno.test("a drop-in's limits are the frag and time limits its engine has, in some of its modes or all", () => {
+  const multiplayer = { ...DROP_IN.multiplayer, modes: [{ value: 'coop', label: 'Together' }, { value: 'versus', label: 'Versus' }] };
+  const read = (limits: unknown) => readDropIn('blocks', { ...DROP_IN, multiplayer: { ...multiplayer, limits } });
+  assertEquals((read({ frags: true, minutes: true, modes: ['versus'] }) as GameModule).multiplayer?.limits, { frags: true, minutes: true, modes: ['versus'] });
+  assertEquals((read({ frags: false, minutes: true }) as GameModule).multiplayer?.limits, { minutes: true });
+  assertEquals((readDropIn('blocks', DROP_IN) as GameModule).multiplayer?.limits, undefined);
+  assertEquals(read({ frags: false }), 'multiplayer: limits is {frags, minutes}, at least one of them true');
+  assertEquals(read({ frags: true, minutes: 'yes' }), 'multiplayer: limits says frags and minutes as true or false');
+  assertEquals(read({ frags: true, modes: ['race'] }), "multiplayer: limits' modes are a list of the modes' values");
+});
+
+Deno.test("a drop-in's bots may play some of its modes only, by their values", () => {
+  const multiplayer = { ...DROP_IN.multiplayer, modes: [{ value: 'coop', label: 'Together' }, { value: 'versus', label: 'Versus' }] };
+  const bots = { skills: [{ value: 'easy', label: 'Easy' }], modes: ['versus'] };
+  assertEquals((readDropIn('blocks', { ...DROP_IN, multiplayer: { ...multiplayer, bots } }) as GameModule).multiplayer?.bots, bots);
+  assertEquals(
+    readDropIn('blocks', { ...DROP_IN, multiplayer: { ...multiplayer, bots: { ...bots, modes: ['race'] } } }),
+    "multiplayer: bots' modes are a list of the modes' values",
+  );
+});
+
 Deno.test('the least drop-in is a title, a route, a list command and a folder', () => {
   const least = { title: 'Blocks', route: '/blocks', list: 'blocks-list', folder: '/groups/users/games/blocks' };
   assertEquals(readDropIn('blocks', least), { name: 'blocks', ...least });
+});
+
+Deno.test("a drop-in's shelf is said only when it has one", () => {
+  const least = { title: 'Blocks', route: '/blocks', list: 'blocks-list', folder: '/groups/users/games/blocks' };
+  assertEquals((readDropIn('blocks', { ...least, shelf: true }) as GameModule).shelf, true);
+  assertEquals('shelf' in (readDropIn('blocks', { ...least, shelf: false }) as GameModule), false);
+  assertEquals(readDropIn('blocks', { ...least, shelf: 'yes' }), 'shelf is true or false');
 });
 
 Deno.test('a drop-in with a part wrong is said, not read', () => {
@@ -59,6 +94,8 @@ Deno.test('a drop-in with a part wrong is said, not read', () => {
   assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, defaultPlayers: 9 } }), 'multiplayer: defaultPlayers is a whole number from 2 to maxPlayers');
   assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, transport: 'server', watchers: 2 } }), 'multiplayer: watchers is a whole number, for a relayed game');
   assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, watchers: -1 } }), 'multiplayer: watchers is a whole number, for a relayed game');
+  assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, bots: { skills: [] } } }), 'multiplayer: bots is {skills}, a list of {value, label}');
+  assertEquals(wrong({ multiplayer: { ...DROP_IN.multiplayer, bots: { skills: [{ value: 'easy' }] } } }), 'multiplayer: bots is {skills}, a list of {value, label}');
 });
 
 Deno.test("an entry keeps what a GameEntry holds, of the right kinds, and nothing of the module's own", () => {
@@ -70,6 +107,9 @@ Deno.test("an entry keeps what a GameEntry holds, of the right kinds, and nothin
     readEntry({ id: 'two', title: 'Game Two', state: 'installed', cover: '/games/blocks/images/two.png', coverPath: '/games/blocks/images/two.png' }),
     { id: 'two', title: 'Game Two', state: 'installed', cover: '/games/blocks/images/two.png', coverPath: '/games/blocks/images/two.png' },
   );
+  // A game its module's bots do not play says so.
+  assertEquals(readEntry({ id: 'three', title: 'Game Three', state: 'installed', bots: false }), { id: 'three', title: 'Game Three', state: 'installed', bots: false });
+  assertEquals(readEntry({ id: 'four', title: 'Game Four', state: 'installed', limits: false }), { id: 'four', title: 'Game Four', state: 'installed', limits: false });
   assertEquals(readEntry({ title: 'Game One', state: 'installed' }), 'a game has no id');
   assertEquals(readEntry({ id: 'one', title: 'Game One', state: 'broken' }), 'one: state is installed or offered');
 });

@@ -5,7 +5,7 @@
  */
 import { assert, assertEquals, assertFalse, assertRejects, assertThrows } from '@std/assert';
 import type { GameLobby, RunningGame, Sound } from '../ui/adapter.ts';
-import { type EmscriptenFS, lazyFile } from '../ui/engine/emscripten.ts';
+import { type EmscriptenFS, fetchAhead, lazyFile } from '../ui/engine/emscripten.ts';
 import { ChangedFiles, keptPath } from '../ui/engine/files.ts';
 import type { FromEngine, ToEngine } from '../ui/engine/messages.ts';
 import { driveWorker, keyControls, type WorkerPort } from '../ui/engine/page.ts';
@@ -119,6 +119,23 @@ Deno.test('an error ends a game as Quit only for nothing or an exit of 0', () =>
   assertEquals(outcome(exitStatus(0)), { quit: true });
   assertEquals(outcome(exitStatus(1)), { error: 'the game exited with status 1' });
   assertEquals(outcome(new Error('no map')), { error: 'no map' });
+});
+
+Deno.test('a trap in the engine says the frames it was in, by name or by index, innermost first', () => {
+  const trap = (stack: string) => Object.assign(new Error('memory access out of bounds'), { stack });
+  assertEquals(
+    outcome(trap(
+      'RuntimeError: memory access out of bounds\n' +
+        '    at S_PaintChannels (wasm://wasm/18ce1bce:wasm-function[812]:0x6a1f3)\n' +
+        '    at wasm://wasm/18ce1bce:wasm-function[790]:0x69c02\n' +
+        '    at Object.tick (https://ein.example/engine-worker.js:12:7)',
+    )),
+    { error: 'memory access out of bounds\nin S_PaintChannels 0x6a1f3 < wasm-function[790] 0x69c02' },
+  );
+  assertEquals(
+    outcome(trap('S_PaintChannels@https://ein.example/quake2.wasm:wasm-function[812]:0x6a1f3\ntick@https://ein.example/engine-worker.js:12:7')),
+    { error: 'memory access out of bounds\nin S_PaintChannels 0x6a1f3' },
+  );
 });
 
 /** A worker's scope stand-in: what the engine's loop told the page, and a way to send it messages. */
@@ -648,5 +665,148 @@ Deno.test('a lazy file reads the pieces kept from earlier starts without a reque
     assertEquals(kept.map(([index, bytes]) => [index, bytes.length]), [[2, 1808]]);
   } finally {
     globalThis.XMLHttpRequest = Original;
+  }
+});
+
+Deno.test('a lazy file read as a stream fetches its next piece in the background, and a burst of reads fetches nothing ahead', async () => {
+  const data = new Uint8Array(10_000).map((_, i) => i % 251);
+  const requested: string[] = [];
+  const ahead: { range: string; signal: AbortSignal }[] = [];
+  const answers: (() => void)[] = [];
+  const Original = globalThis.XMLHttpRequest;
+  const originalFetch = globalThis.fetch;
+  const now = Object.getOwnPropertyDescriptor(performance, 'now');
+  let clock = 0;
+  const slice = (range: string) => {
+    const [start, end] = /bytes=(\d+)-(\d+)/.exec(range)!.slice(1).map(Number);
+    return data.slice(start, Math.min(end + 1, data.length));
+  };
+  globalThis.XMLHttpRequest = class {
+    status = 0;
+    statusText = '';
+    response: ArrayBuffer = new ArrayBuffer(0);
+    responseType = '';
+    #range = '';
+    open() {}
+    setRequestHeader(_name: string, value: string) {
+      this.#range = value;
+    }
+    send() {
+      requested.push(this.#range);
+      this.status = 206;
+      this.response = slice(this.#range).buffer;
+    }
+    getResponseHeader() {
+      return `bytes 0-0/${data.length}`;
+    }
+  } as unknown as typeof XMLHttpRequest;
+  // EiN answering a background fetch once the test lets it, or never once it is given up.
+  globalThis.fetch = ((_url: string, init: RequestInit) => {
+    const range = new Headers(init.headers).get('Range')!;
+    const signal = init.signal!;
+    ahead.push({ range, signal });
+    return new Promise<Response>((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('given up', 'AbortError')));
+      answers.push(() => resolve(new Response(slice(range), { status: 206 })));
+    });
+  }) as typeof fetch;
+  Object.defineProperty(performance, 'now', { value: () => clock, configurable: true });
+  try {
+    const node = { usedBytes: 0, stream_ops: {} as { read: (s: unknown, b: Int8Array, o: number, l: number, p: number) => number } };
+    const fs = { mkdirTree() {}, writeFile() {}, lookupPath: () => ({ node }) } as unknown as EmscriptenFS;
+    const kept: number[] = [];
+    lazyFile(fs, '/game/music.pk3', '/file/music.pk3', data.length, 4096, { keep: (index) => kept.push(index) });
+    const read = (position: number, length: number, at: number) => {
+      clock = at;
+      const buffer = new Int8Array(length);
+      node.stream_ops.read(null, buffer, 0, length, position);
+      return new Uint8Array(buffer.buffer);
+    };
+    // Read on at once, a level's file is: past the middle of the piece, but nothing fetched ahead.
+    read(0, 1000, 0);
+    read(1000, 1500, 1);
+    assertEquals(ahead, []);
+    // A while later the stream goes on, as C's fread reads it after a seek: from within the last
+    // read, which went on into fread's own buffer. The next piece is fetched in the background, and
+    // once it is in, the stream reads it without a request of its own.
+    read(2499, 1, 1.5);
+    read(2500, 1024, 1.6);
+    read(2600, 400, 20);
+    assertEquals(ahead.map(({ range }) => range), ['bytes=4096-8191']);
+    answers.shift()!();
+    await settle();
+    assertEquals(kept, [0, 1]);
+    assertEquals(read(3000, 2000, 40), data.slice(3000, 5000));
+    assertEquals(requested, ['bytes=0-4095']);
+    // A piece read before its background fetch is in is fetched at once, and the background one given up.
+    read(5000, 2000, 60);
+    assertEquals(ahead.map(({ range }) => range), ['bytes=4096-8191', 'bytes=8192-9999']);
+    assertEquals(read(8000, 500, 60.001), data.slice(8000, 8500));
+    assertEquals(requested, ['bytes=0-4095', 'bytes=8192-9999']);
+    assert(ahead[1].signal.aborted);
+    await settle();
+    assertEquals(kept, [0, 1, 2]);
+  } finally {
+    globalThis.XMLHttpRequest = Original;
+    globalThis.fetch = originalFetch;
+    if (now) Object.defineProperty(performance, 'now', now);
+    else delete (performance as { now?: unknown }).now;
+  }
+});
+
+Deno.test("fetchAhead fetches in the background the pieces holding a lazy file's bytes, which the engine then reads without a request", async () => {
+  const data = new Uint8Array(10_000).map((_, i) => i % 251);
+  const requested: string[] = [];
+  const fetched: string[] = [];
+  const Original = globalThis.XMLHttpRequest;
+  const originalFetch = globalThis.fetch;
+  const slice = (range: string) => {
+    const [start, end] = /bytes=(\d+)-(\d+)/.exec(range)!.slice(1).map(Number);
+    return data.slice(start, Math.min(end + 1, data.length));
+  };
+  globalThis.XMLHttpRequest = class {
+    status = 0;
+    statusText = '';
+    response: ArrayBuffer = new ArrayBuffer(0);
+    responseType = '';
+    #range = '';
+    open() {}
+    setRequestHeader(_name: string, value: string) {
+      this.#range = value;
+    }
+    send() {
+      requested.push(this.#range);
+      this.status = 206;
+      this.response = slice(this.#range).buffer;
+    }
+    getResponseHeader() {
+      return `bytes 0-0/${data.length}`;
+    }
+  } as unknown as typeof XMLHttpRequest;
+  globalThis.fetch = ((_url: string, init: RequestInit) => {
+    const range = new Headers(init.headers).get('Range')!;
+    fetched.push(range);
+    return Promise.resolve(new Response(slice(range), { status: 206 }));
+  }) as typeof fetch;
+  try {
+    const node = { usedBytes: 0, stream_ops: {} as { read: (s: unknown, b: Int8Array, o: number, l: number, p: number) => number } };
+    const fs = { mkdirTree() {}, writeFile() {}, lookupPath: () => ({ node }) } as unknown as EmscriptenFS;
+    const kept: number[] = [];
+    lazyFile(fs, '/game/players.pk3', '/file/players.pk3', data.length, 4096, { pieces: new Map([[1, data.slice(4096, 8192)]]), keep: (index) => kept.push(index) });
+    // The bytes 3000 to 9000 are in pieces 0, 1 and 2, of which 1 is here.
+    await fetchAhead('/game/players.pk3', 3000, 9000);
+    assertEquals(fetched, ['bytes=0-4095', 'bytes=8192-9999']);
+    assertEquals(kept, [0, 2]);
+    const buffer = new Int8Array(6000);
+    node.stream_ops.read(null, buffer, 0, 6000, 3000);
+    assertEquals(new Uint8Array(buffer.buffer), data.slice(3000, 9000));
+    assertEquals(requested, []);
+    // Nothing more to fetch for what is here, nor for a file that is no lazy one.
+    await fetchAhead('/game/players.pk3', 0, 10_000);
+    await fetchAhead('/game/elsewhere.pk3', 0, 10);
+    assertEquals(fetched.length, 2);
+  } finally {
+    globalThis.XMLHttpRequest = Original;
+    globalThis.fetch = originalFetch;
   }
 });

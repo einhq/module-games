@@ -17,8 +17,12 @@ type StartServer = {
   ring: SharedArrayBuffer;
 };
 
-/** What the service tells the worker: to start, and that the player at `ip` left, their link to the game closed. */
-export type ToWorker = StartServer | { type: 'left'; ip: number };
+/**
+ * What the service tells the worker: to start, that the player at `ip` left, their link to the game
+ * closed, and a file for the running server at `path` in its file system, written in place of any
+ * there.
+ */
+export type ToWorker = StartServer | { type: 'left'; ip: number } | { type: 'write'; path: string; data: Uint8Array };
 
 /**
  * What the worker tells the service: a framed datagram for the player at `ip`, a line the server
@@ -75,6 +79,13 @@ function end(error?: unknown) {
   tell({ type: 'ended', ...(failed ? { error: exit?.name === 'ExitStatus' ? `the server exited with status ${exit.status}` : String(error) } : {}) });
 }
 
+/** Write `data` at `path` in the server's file system, making its folder. */
+function write(engine: ServerModule, path: string, data: Uint8Array) {
+  const folder = path.slice(0, path.lastIndexOf('/'));
+  if (folder) engine.FS.mkdirTree(folder);
+  engine.FS.writeFile(path, data);
+}
+
 async function start({ glue, net, wasm, files, args, ring: shared }: StartServer) {
   const [{ default: create }, { Network, Ring, addressNumber, SERVER_ADDRESS }] = await Promise.all([
     import(glue) as Promise<{ default: (options: object) => Promise<ServerModule> }>,
@@ -92,11 +103,7 @@ async function start({ glue, net, wasm, files, args, ring: shared }: StartServer
     return {};
   };
   const engine = await create({ instantiateWasm, print: log, printErr: log, einNet: network });
-  for (const { path, data } of files) {
-    const folder = path.slice(0, path.lastIndexOf('/'));
-    if (folder) engine.FS.mkdirTree(folder);
-    engine.FS.writeFile(path, data);
-  }
+  for (const { path, data } of files) write(engine, path, data);
   const argv = engine._malloc(args.length * 4);
   args.forEach((arg, i) => engine.HEAPU32[(argv >> 2) + i] = engine.stringToNewUTF8(arg));
   try {
@@ -123,4 +130,5 @@ async function start({ glue, net, wasm, files, args, ring: shared }: StartServer
 scope.onmessage = ({ data: message }) => {
   if (message.type === 'start') start(message).catch(end);
   else if (message.type === 'left') server?._ein_left?.(message.ip);
+  else if (message.type === 'write' && server) write(server, message.path, message.data);
 };

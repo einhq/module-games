@@ -22,8 +22,8 @@ Deno.test('keeper reads each answer before the next write', async () => {
     const keep = keeper('/home/x/.game/a', { pattern: /./, depth: 0 }, (error) => errors.push(error));
     keep({ files: [{ name: 'one.cfg', data: new Uint8Array(2016) }, { name: 'two.cfg', data: new Uint8Array(5138) }] });
     keep({ files: [{ name: 'save0.dsg', data: new Uint8Array(61384) }] });
-    // The queue settles once both writes are kept.
-    await new Promise((done) => setTimeout(done, 50));
+    // The queue settles once both writes are kept, however busy the machine running the test is.
+    for (const until = Date.now() + 5000; events.length < 6 && Date.now() < until;) await new Promise((done) => setTimeout(done, 10));
     assertEquals(errors, []);
     assertEquals(events, ['put one.cfg', 'read one.cfg', 'put two.cfg', 'read two.cfg', 'put save0.dsg', 'read save0.dsg']);
   } finally {

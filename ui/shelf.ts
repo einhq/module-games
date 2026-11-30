@@ -1,5 +1,9 @@
-/** How the Games page narrows and orders its cards: by the module a game is from, and by title or by when it was added. */
-import type { CatalogGame } from '../lib/api.ts';
+/**
+ * How the Games page narrows and orders its cards: by the module a game is from, by the shelves
+ * of a module with one, and by title or by when it was added.
+ */
+import { shq } from '@ein/ui/lib';
+import type { CatalogGame, Shelf } from '../lib/api.ts';
 
 /** The orders the page offers, the first its default: by title, or the games added last first. */
 const GAME_SORTS = ['name', 'added'] as const;
@@ -32,3 +36,16 @@ export function shelve(games: CatalogGame[], module: string, sort: GameSort): Ca
   const at = (game: CatalogGame) => game.added ? Date.parse(game.added) : -Infinity;
   return shown.sort((a, b) => at(b) - at(a) || byTitle(a, b));
 }
+
+/**
+ * Whether the page shows `game` while nothing is typed in its filter: every game but an installed
+ * one of a module with a shelf, one of `shelved` by name, that is on no shelf. The filter finds those.
+ */
+export const onPage = (game: CatalogGame, shelved: ReadonlySet<string>): boolean => game.state !== 'installed' || !shelved.has(game.module) || (game.shelves?.length ?? 0) > 0;
+
+/** `game`'s shelves with `shelf` put on, or taken off, in the order the catalog gives them: the module's first. */
+export const shelvesWith = (game: CatalogGame, shelf: Shelf, on: boolean): Shelf[] =>
+  (['everyone', 'own'] as const).filter((each) => each === shelf ? on : game.shelves?.includes(each));
+
+/** The command that puts the game at `path` on `shelf`, or takes it off (`games-shelf`). */
+export const shelfCommand = (path: string, shelf: Shelf, on: boolean): string => `games-shelf${shelf === 'everyone' ? ' --everyone' : ''}${on ? '' : ' -d'} ${shq(path)}`;

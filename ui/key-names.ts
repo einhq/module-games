@@ -100,3 +100,21 @@ export function typedCharacter(code: string, shift: boolean): string | undefined
   if (letter) return shift ? letter[1] : letter[1].toLowerCase();
   return TYPED[code]?.[shift ? 1 : 0];
 }
+
+/** The key and Shift that type each character on a US keyboard, beside the letters: the inverse of `TYPED`. */
+const TYPING = new Map<string, { code: string; shift: boolean }>(
+  Object.entries(TYPED).flatMap(([code, [plain, shifted]]) => [[shifted, { code, shift: true }], [plain, { code, shift: false }]]),
+);
+
+/**
+ * The keys that type `character` on a US keyboard, Shift first where it takes it: `['ShiftLeft',
+ * 'KeyA']` for `A`. A letter with an accent is typed as the letter alone (é as e), as such a keyboard
+ * has no key for it; undefined for a character no key types.
+ */
+export function typingKeys(character: string): string[] | undefined {
+  const plain = character.normalize('NFD').replace(/\p{M}/gu, '');
+  if (/^[a-z]$/.test(plain)) return [`Key${plain.toUpperCase()}`];
+  if (/^[A-Z]$/.test(plain)) return ['ShiftLeft', `Key${plain}`];
+  const key = TYPING.get(plain);
+  return key && (key.shift ? ['ShiftLeft', key.code] : [key.code]);
+}

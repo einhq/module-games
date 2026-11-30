@@ -6,7 +6,7 @@
 export type { Boot, Engine, EnginePort, ExitStatus } from './serve.ts';
 export { EngineLobby, EngineNetwork, exitStatus, isExitStatus, serveEngine } from './serve.ts';
 export type { EmscriptenBuild, EmscriptenFS, EmscriptenModule, EmscriptenOptions } from './emscripten.ts';
-export { argv, CHUNK, fetchBytes, heapSound, lazyFile, startEmscripten, writeFile } from './emscripten.ts';
+export { argv, CHUNK, fetchAhead, fetchBytes, heapSound, lazyFile, startEmscripten, writeFile } from './emscripten.ts';
 export { FrameCanvas } from './frames.ts';
 export { PART, relayMessage, RelayMessages } from './relay-messages.ts';
 export { ChangedFiles, keptPath } from './files.ts';

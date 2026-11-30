@@ -57,6 +57,46 @@ export class HeldInput {
   }
 }
 
+/** How far, in pixels, the wheel turns between its steps after the first of a turn, as `WheelSteps` adds it up. */
+const WHEEL_STEP_PX = 150;
+
+/** How long without a `wheel` event ends a turn of the wheel, so the next event is a step of its own. */
+const WHEEL_PAUSE_MS = 100;
+
+/** The pixels of a line and of a page, for a `wheel` event that counts its turn in those (`deltaMode` 1 and 2). */
+const WHEEL_MODE_PX = [1, 40, WHEEL_STEP_PX];
+
+/**
+ * The steps a game takes from the wheel's `wheel` events. Many wheels and browsers split one notch
+ * into several events (a high-resolution wheel, smooth scrolling, a touchpad), so the first event of
+ * a turn is a step and the ones after it add up to `WHEEL_STEP_PX` for each further step. A turn
+ * ends when the wheel turns the other way or rests for `WHEEL_PAUSE_MS`.
+ */
+export class WheelSteps {
+  #up = false;
+  #at = -Infinity;
+  #turned = 0;
+
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  /** The wheel turned `deltaY` in `deltaMode`'s unit, up for one below 0; answers how many steps the game takes from it. */
+  turn(deltaY: number, deltaMode: number): number {
+    const up = deltaY < 0;
+    const time = this.now();
+    const begins = up !== this.#up || time - this.#at > WHEEL_PAUSE_MS;
+    this.#up = up;
+    this.#at = time;
+    if (begins) {
+      this.#turned = 0;
+      return 1;
+    }
+    this.#turned += Math.abs(deltaY) * (WHEEL_MODE_PX[deltaMode] ?? 1);
+    const steps = Math.floor(this.#turned / WHEEL_STEP_PX);
+    this.#turned -= steps * WHEEL_STEP_PX;
+    return steps;
+  }
+}
+
 /**
  * How long after the page itself went fullscreen or left it, or took or gave back the mouse, the
  * browser's own changes to them are the page's doing.
@@ -85,6 +125,15 @@ type GameInput = {
 };
 
 /**
+ * Whether a game may have the mouse (the browser's pointer lock): always with `pointer` true, only
+ * `fullscreen` with `'fullscreen'`, and in either only while it `takes` it, as it does when it does
+ * not say.
+ */
+export function mayHaveMouse(pointer: boolean | 'fullscreen', fullscreen: boolean, takes: boolean | undefined): boolean {
+  return (pointer === true || (pointer === 'fullscreen' && fullscreen)) && (takes ?? true);
+}
+
+/**
  * Hand `running` the keys while `frame` has the focus, and with `pointer` the mouse while the game
  * has it (the browser's pointer lock), and show it fullscreen while it is to be.
  *
@@ -101,6 +150,10 @@ type GameInput = {
  * and an Escape the browser kept to take the mouse back, or to leave fullscreen, opens the game's
  * menu as the game's own Escape would.
  *
+ * With `pointer` `'fullscreen'` the game has the mouse only while it is shown fullscreen: handed it as
+ * it goes fullscreen, and in the page clicks are its own. A game that declines the mouse for a while
+ * (`takesMouse`) is let go of it then, and handed it again fullscreen as it takes it.
+ *
  * With `landscape`, a game played on a touch screen, going fullscreen turns the screen to landscape
  * too, where the browser lets a page, and the game never takes the mouse: a finger has none to lock,
  * and a locked pointer would keep the touch controls from following their fingers. A game the page showed fullscreen as it started (a tap on Play
@@ -111,7 +164,7 @@ type GameInput = {
  * stays the browser's. Every key and button held is let go of when the window loses the focus, the
  * frame does, or the game the mouse.
  */
-export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLElement | null>, pointer: boolean, landscape = false): GameInput {
+export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLElement | null>, pointer: boolean | 'fullscreen', landscape = false): GameInput {
   const [locked, setLocked] = useState(false);
   const [focused, setFocused] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -124,6 +177,7 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
     const node = frame.current;
     if (!running || !node) return;
     const held = new HeldInput(() => running);
+    const wheel = new WheelSteps();
     const captured = () => document.pointerLockElement === node;
     const fullscreened = () => document.fullscreenElement === node;
     const inside = () => captured() || node.contains(document.activeElement);
@@ -136,11 +190,14 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
     const ownChange = () => own = performance.now() + OWN_CHANGE_MS;
     // When the game last had Escape pressed.
     let escaped = -Infinity;
-    // Whether a menu was up at the last look, and whether the page has asked for fullscreen.
+    // Whether a menu was up at the last look, whether the page has asked for fullscreen, and whether the game could have the mouse.
     let menu: boolean | undefined;
     let asked = false;
+    let could: boolean | undefined;
+    // Fullscreen counts from when the page asks for it: the browser hands over the mouse only in the click that asks.
+    const lockable = () => mayHaveMouse(pointer, fullscreened() || asked, running.takesMouse?.());
     const capture = () => {
-      if (pointer && !turns.current && !captured()) void Promise.resolve(node.requestPointerLock()).catch(() => undefined);
+      if (lockable() && !turns.current && !captured()) void Promise.resolve(node.requestPointerLock()).catch(() => undefined);
     };
     const uncapture = () => {
       if (!captured()) return;
@@ -168,6 +225,16 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
           ownChange();
           keyboard?.unlock();
           void document.exitFullscreen().catch(() => undefined);
+        }
+      }
+      // A game that has the mouse only fullscreen, or not for a while, is handed it and lets it go as
+      // that changes: fullscreen at once, in the page by a click.
+      if (pointer === 'fullscreen' || running.takesMouse) {
+        const now = lockable();
+        if (now !== could) {
+          could = now;
+          if (!now) uncapture();
+          else if (fullscreened()) capture();
         }
       }
       if (!running.menu) return;
@@ -218,7 +285,7 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
     };
     const onMouseDown = (event: MouseEvent) => {
       if (!node.contains(event.target as Node)) return;
-      if (!pointer) return node.focus();
+      if (!lockable()) return node.focus();
       // A click hands the game the mouse, in the page once its menus are closed; while it has the mouse the buttons are the game's.
       if (!captured()) {
         node.focus();
@@ -236,7 +303,7 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
     const onWheel = (event: WheelEvent) => {
       if (!captured() || event.deltaY === 0) return;
       event.preventDefault();
-      running.wheel(event.deltaY < 0);
+      for (let step = wheel.turn(event.deltaY, event.deltaMode); step > 0; step--) running.wheel(event.deltaY < 0);
     };
     const onContextMenu = (event: MouseEvent) => {
       if (node.contains(event.target as Node)) event.preventDefault();

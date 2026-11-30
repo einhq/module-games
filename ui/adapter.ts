@@ -34,14 +34,20 @@ export type GameAdapter<G extends GameEntry = GameEntry> = {
    * needs a keyboard, or that a tap plays as a click.
    */
   touch?: GameTouch<G>;
-  /** Whether a click on the game hands it the mouse (the browser's pointer lock), for a game the mouse plays. */
-  pointer?: boolean;
+  /**
+   * Whether a click on the game hands it the mouse (the browser's pointer lock), for a game the mouse
+   * plays; with `'fullscreen'`, only while the game is shown fullscreen, where its frame may be
+   * narrower than the screen: the game then moves its own pointer by the mouse (`RunningGame.mouse`)
+   * and keeps it to its frame, so it stops at the frame's edge as at a screen's. A game may decline
+   * the mouse for a while (`RunningGame.takesMouse`).
+   */
+  pointer?: boolean | 'fullscreen';
   /**
    * The files of the player's own the game keeps in their saves folder (`savesFolder`): saved games
    * and settings, by their paths in it, which `pattern` matches, found `depth` folders deep. Those
    * `shared` matches as well are kept once for every game of the module, in the module's folder
-   * of the player's (`~/.<module>`), as settings a player has whatever they play. None for a game
-   * that keeps nothing.
+   * of the player's (`~/.games/<module>`), as settings a player has whatever they play. None for a
+   * game that keeps nothing.
    */
   kept?: { pattern: RegExp; depth: number; shared?: RegExp };
   /** Whether a game can be started on one of its maps (`StartOptions.map`), which the page then offers. */
@@ -129,6 +135,12 @@ export type GameTouch<G extends GameEntry = GameEntry> = {
    * dragging over the game does nothing.
    */
   look?: number;
+  /**
+   * The game takes text from the keyboard, a player's name, a saved game's or a chat line: a button
+   * at the top shows and hides the phone's keyboard, whose typing reaches the game as the keys of a
+   * US keyboard, and it comes up by itself while the game waits for text (`RunningGame.typing`).
+   */
+  keyboard?: boolean;
 };
 
 /**
@@ -143,7 +155,13 @@ export type GameTouch<G extends GameEntry = GameEntry> = {
  * it was put down, the thumb also holds the `left` or the `right` key, Jump and Fire say; letting go
  * presses its `center`, a key that levels the view. A button presses its `key`, shows its `label`, and is round,
  * or a pill as a console's Start is; with `toggle` a tap holds its key down and the next lets it go, as
- * running on and off. Its `id`, the same whatever key it presses (`a`, `start`,
+ * running on and off. A spot is a part of the game's frame, `spot` in the frame's pixels, brought out
+ * to the side: its face is that part as the game draws it, `size` wide at its shape, and a tap on it
+ * clicks the game there (`RunningGame.click`), as a game's own small buttons are played on a phone;
+ * its `label` says what it is. With `through`, the spot is a window onto that part, for one a finger
+ * plays in rather than taps, as a map in a corner: the finger is the game's at the place on the
+ * part it is over, put down, moved and lifted there (`RunningGame.finger`), or for a game without
+ * that a click where it was put down. Its `id`, the same whatever key it presses (`a`, `start`,
  * `dpad`), is what a game's touch layout names it by: the players of a game may hide it, move it,
  * size it and name it for that game (Edit controls), a control without one being as the module
  * draws it.
@@ -170,7 +188,8 @@ export type TouchControl =
     labels: { left: string; right: string };
     center?: string;
   }
-  | { kind: 'button'; id?: string; x: number; y: number; size: number; key: string; label: string; shape?: 'round' | 'pill'; color?: string; toggle?: boolean };
+  | { kind: 'button'; id?: string; x: number; y: number; size: number; key: string; label: string; shape?: 'round' | 'pill'; color?: string; toggle?: boolean }
+  | { kind: 'spot'; id?: string; x: number; y: number; size: number; spot: { x: number; y: number; width: number; height: number }; label: string; through?: boolean };
 
 /** How a game is started. */
 export type StartOptions<G extends GameEntry = GameEntry> = {
@@ -264,6 +283,13 @@ export type RunningGame = {
    * recognises when the player chose Quit, anything else when it failed.
    */
   step(): void;
+  /**
+   * The page holds the game (`true`), or lets it go on (`false`): it is paused, or the page is
+   * hidden. It is told again each time either changes, the same twice too. A game that runs only as
+   * `step` runs it stands still without it; one whose engine runs on by itself, on a main loop of
+   * its own, stops that here, its sound with it, and goes on where it was.
+   */
+  pause?(paused: boolean): void;
   /** A key (`KeyboardEvent.code`) went down or up; answers whether the game takes that key, which the page then keeps from the shell. */
   key(pressed: boolean, code: string): boolean;
   /** A mouse button (`MouseEvent.button`) went down or up while the game has the mouse; answers whether the game takes it. */
@@ -272,6 +298,43 @@ export type RunningGame = {
   mouse(dx: number, dy: number): void;
   /** The wheel turned while the game has the mouse, up or down. */
   wheel(up: boolean): void;
+  /** Click the game's left button at `x`,`y` on its frame: a touch control that is that part of the frame was tapped (`TouchControl` `spot`). */
+  click?(x: number, y: number): void;
+  /**
+   * A finger on a `spot` touch control that passes it `through`, at `x`,`y` on the game's frame,
+   * within the part the spot shows: put down (`down`), moved, and lifted or taken by the browser
+   * (`up`), `id` telling the fingers apart. The game plays it as a finger on its frame there.
+   */
+  finger?(id: number, phase: 'down' | 'move' | 'up', x: number, y: number): void;
+  /**
+   * Where the game draws the part of its frame a `spot` touch control shows, by the spot's id, as it
+   * draws it now, for a game whose buttons move (a strategy game's command card, drawn elsewhere for
+   * each side); none while it draws it nowhere, as in its menus, which hides the spot. Without it,
+   * each spot shows the part its control names.
+   */
+  spot?(id: string): { x: number; y: number; width: number; height: number } | undefined;
+  /**
+   * The part of its frame the game shows while it is played, in the frame's pixels, as large as fits
+   * (between the sides on a touch screen): a strategy game's map without the console its own controls
+   * stand in for (`overlay`). None shows the whole frame, as in the game's menus. Asked as the page
+   * draws, so it may change as the game goes. On a touch screen it is asked only while the game is
+   * played there, fullscreen on its side; elsewhere while the game is not paused.
+   */
+  view?(): { x: number; y: number; width: number; height: number } | undefined;
+  /**
+   * Controls of the game's own while it is played (as for `view`), drawn over the game's whole area,
+   * the game and the sides beside it, above the frame and the sides' controls: the page puts the
+   * element there, filling it, and hides it otherwise. What it shows and where is the game's; the
+   * element lets fingers and the mouse through, so only the parts the game makes take them
+   * (`pointer-events`).
+   */
+  overlay?: HTMLElement;
+  /**
+   * Whether the game waits for text now, for a game that knows: a field for a name or a saved game's
+   * is up, or its chat line. On a touch screen the phone's keyboard comes up as it starts to and goes
+   * as it stops (`GameTouch.keyboard`); asked a few times a second while the game is played there.
+   */
+  typing?(): boolean;
   /** Write the player's settings now, as the game does on Quit: the page is closing, or stops the game. */
   keep?(): void;
   /** Leave the hosted game played in, telling its server. */
@@ -288,6 +351,13 @@ export type RunningGame = {
    * on the page, the game has the mouse only while none is.
    */
   menu?(): boolean;
+  /**
+   * Whether the game takes the mouse now, for one the browser's pointer lock hands it
+   * (`GameAdapter.pointer`): while it does not, the page lets the mouse go, and the pointer works the
+   * page, the game's `overlay` among it. Asked as the page goes; without it the game takes it whenever
+   * it may.
+   */
+  takesMouse?(): boolean;
   /**
    * Whether the game is to be shown fullscreen, which its own video menu may set; the page follows
    * it, and sets it (`setFullscreen`) for F11, its button, or the browser leaving fullscreen itself.

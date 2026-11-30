@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import type { RunningGame } from './adapter.ts';
 
 /**
@@ -75,4 +75,64 @@ export function useGameElement(running: RunningGame | null, holder: RefObject<HT
     node.append(element);
     return () => element.remove();
   }, [running]);
+}
+
+/** A part of a frame, in its pixels. */
+export type FrameView = { x: number; y: number; width: number; height: number };
+
+/** How often the page asks a running game which part of its frame it shows (`RunningGame.view`), in milliseconds. */
+const VIEW_MS = 200;
+
+/**
+ * The part of its frame `running` shows while `active` (`RunningGame.view`): none for the whole
+ * frame, and none while not active. Asked every `VIEW_MS`, and given anew only when it changes.
+ */
+export function useGameView(running: RunningGame | null, active: boolean): FrameView | undefined {
+  const [view, setView] = useState<FrameView>();
+  useEffect(() => {
+    if (!running?.view || !active) return void setView(undefined);
+    const ask = () => {
+      const now = running.view?.();
+      setView((before) => now?.x === before?.x && now?.y === before?.y && now?.width === before?.width && now?.height === before?.height ? before : now && { ...now });
+    };
+    ask();
+    const timer = setInterval(ask, VIEW_MS);
+    return () => clearInterval(timer);
+  }, [running, active]);
+  return view;
+}
+
+/**
+ * The style that shows `view` of a frame `frame` in an element that has the view's shape: the frame
+ * as large as that makes it, moved so the view fills the element; the whole frame without a view.
+ */
+export function viewStyle(frame: { width: number; height: number }, view: FrameView | undefined): { left: string; top: string; width: string; height: string } {
+  if (!view) return { left: '0', top: '0', width: '100%', height: '100%' };
+  const percent = (value: number) => `${value * 100}%`;
+  return {
+    left: percent(-view.x / view.width),
+    top: percent(-view.y / view.height),
+    width: percent(frame.width / view.width),
+    height: percent(frame.height / view.height),
+  };
+}
+
+/**
+ * Put `running`'s controls of its own (`RunningGame.overlay`) over `holder` while `shown`, filling
+ * it above the frame and the sides' controls; hidden otherwise. Fingers go through it but for the
+ * parts the game lets take them.
+ */
+export function useGameOverlay(running: RunningGame | null, holder: RefObject<HTMLElement | null>, shown: boolean): void {
+  useEffect(() => {
+    const overlay = running?.overlay;
+    const node = holder.current;
+    if (!overlay || !node) return;
+    Object.assign(overlay.style, { position: 'absolute', inset: '0', zIndex: '2', pointerEvents: 'none' });
+    node.append(overlay);
+    return () => overlay.remove();
+  }, [running]);
+  useEffect(() => {
+    const overlay = running?.overlay;
+    if (overlay) overlay.style.display = shown ? '' : 'none';
+  }, [running, shown]);
 }

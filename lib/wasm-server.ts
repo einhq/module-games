@@ -8,7 +8,8 @@
  *
  * The server exports `ein_start(argc, argv)`, `ein_tick()`, run every few milliseconds, and
  * `ein_status()`, a JSON `{ map, players: [{ name, address, … }] }` asked for every few seconds;
- * and `ein_left(ip)` when it is to hear that a player's link closed. Its glue is made with
+ * and `ein_left(ip)` when it is to hear that a player's link closed. A file made while it runs is
+ * written into its file system (`write`), for it to read when it looks. Its glue is made with
  * `MODULARIZE` and `EXPORT_ES6`, and is given the network as `einNet`.
  */
 import type { Command } from '@ein/client';
@@ -37,8 +38,14 @@ async function readWhole(cmd: Command, path: string): Promise<Uint8Array<ArrayBu
   }
 }
 
+/** A server running in its worker: a hosted game, which is given files as it runs. */
+export type WasmHostedGame = HostedGame & {
+  /** Write `data` at `path` in the server's file system, in place of any file there. */
+  write(path: string, data: Uint8Array): void;
+};
+
 /** Start `server` in a worker of its own, which `io` hears; resolves once it runs, rejects with why it did not start. */
-export async function startWasmServer(cmd: Command, server: WasmServer, io: ServerIo): Promise<HostedGame> {
+export async function startWasmServer(cmd: Command, server: WasmServer, io: ServerIo): Promise<WasmHostedGame> {
   const urls: string[] = [];
   const blob = async (path: string, type: string) => {
     const url = URL.createObjectURL(new Blob([await readWhole(cmd, path)], { type }));
@@ -101,6 +108,10 @@ export async function startWasmServer(cmd: Command, server: WasmServer, io: Serv
       // A server too far behind to take more drops what does not fit, as the network would.
       deliver: (ip, framed) => void (framed.length >= FRAME_HEADER && ring.write(ip, framed)),
       left: (ip) => worker.postMessage({ type: 'left', ip } satisfies ToWorker),
+      write: (path, data) => {
+        const copy = data.slice();
+        worker.postMessage({ type: 'write', path, data: copy } satisfies ToWorker, [copy.buffer as ArrayBuffer]);
+      },
       stop: () => worker.terminate(),
     };
   } finally {

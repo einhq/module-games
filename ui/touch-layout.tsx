@@ -5,7 +5,7 @@ import { execCommand } from '@ein/ui/signals';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
 import type { TouchControl } from './adapter.ts';
 import { type Box as SideBox, changesOf, laidOut, layoutPath, parsed, type Placed, type Side, type Sides, SIZE, type TouchLayout } from './layout.ts';
-import { ButtonShape, capture, DpadShape, type Point, SLIDER_WIDTH, SliderShape, useSideBoxes, viewBoxOf } from './touch.tsx';
+import { ButtonShape, capture, DpadShape, type Point, SLIDER_WIDTH, SliderShape, spotHeight, SpotShape, useSideBoxes, viewBoxOf } from './touch.tsx';
 
 /**
  * The layout of the game at `path` (`GameEntry.path`), read as the page shows the game, and `save`,
@@ -45,12 +45,13 @@ const PICK = 1.15;
 /** The longest name a button is given. */
 const NAME_MAX = 12;
 
-/** Whether `at` is on `control`, as the editor picks one: within its round, its pill, or its upright slider. */
+/** Whether `at` is on `control`, as the editor picks one: within its round, its pill, its upright slider, or its spot of the frame. */
 function onControl(control: TouchControl, at: Point): boolean {
   const dx = Math.abs(at.x - control.x);
   const dy = Math.abs(at.y - control.y);
   if (control.kind === 'dpad') return Math.hypot(dx, dy) <= (control.size / 2) * PICK;
   if (control.kind === 'slider') return dx <= (control.size * SLIDER_WIDTH / 2) * PICK && dy <= (control.size / 2) * PICK;
+  if (control.kind === 'spot') return dx <= (control.size / 2) * PICK && dy <= (spotHeight(control) / 2) * PICK;
   const [rx, ry] = control.shape === 'pill' ? [control.size / 2, control.size / 4] : [control.size / 2, control.size / 2];
   return (dx / (rx * PICK)) ** 2 + (dy / (ry * PICK)) ** 2 <= 1;
 }
@@ -68,11 +69,13 @@ function sidePoint(svg: SVGSVGElement, clientX: number, clientY: number): Point 
  * at the top then names (a button), sizes, hides or shows, and moves to the other side. Hidden
  * controls are drawn faint, to be shown again. **Done** hands the layout over, **Reset** goes back to
  * the module's, **Cancel** leaves it as it was. A control the module gives no `id` stays as it is.
+ * Spots show their part of the paused game's frame, from `frame`.
  */
-export function TouchEditor({ sides, layout, shape, onDone, onCancel }: {
+export function TouchEditor({ sides, layout, shape, frame, onDone, onCancel }: {
   sides: Sides;
   layout: TouchLayout;
   shape: { width: number; height: number };
+  frame(): CanvasImageSource | null;
   onDone(layout: TouchLayout): void;
   onCancel(): void;
 }) {
@@ -153,6 +156,8 @@ export function TouchEditor({ sides, layout, shape, onDone, onCancel }: {
                 ? <DpadShape dpad={each.control} held={new Set()} />
                 : each.control.kind === 'slider'
                 ? <SliderShape slider={each.control} held={new Set()} />
+                : each.control.kind === 'spot'
+                ? <SpotShape spot={each.control} lit={false} frame={frame} />
                 : <ButtonShape button={each.control} lit={false} />}
               {index === picked && <Ring control={each.control} />}
             </g>
@@ -214,6 +219,7 @@ export function TouchEditor({ sides, layout, shape, onDone, onCancel }: {
                 )}
                 {chosen.control.kind === 'dpad' && <Text size='xs' c='gray.4' style={{ flex: 1 }}>D-pad</Text>}
                 {chosen.control.kind === 'slider' && <Text size='xs' c='gray.4' style={{ flex: 1 }}>Slider</Text>}
+                {chosen.control.kind === 'spot' && <Text size='xs' c='gray.4' style={{ flex: 1 }}>{chosen.control.label}</Text>}
                 <ActionIcon variant='default' aria-label='Smaller' onClick={() => resize(-4)}>
                   <TablerIcon name='minus' size={16} />
                 </ActionIcon>
@@ -247,7 +253,13 @@ export function TouchEditor({ sides, layout, shape, onDone, onCancel }: {
 /** The ring around the control picked in the editor. */
 function Ring({ control }: { control: TouchControl }) {
   const pill = control.kind === 'button' && control.shape === 'pill';
-  const [w, h] = pill ? [control.size, control.size / 2] : control.kind === 'slider' ? [control.size * SLIDER_WIDTH, control.size] : [control.size, control.size];
+  const [w, h] = pill
+    ? [control.size, control.size / 2]
+    : control.kind === 'slider'
+    ? [control.size * SLIDER_WIDTH, control.size]
+    : control.kind === 'spot'
+    ? [control.size, spotHeight(control)]
+    : [control.size, control.size];
   const pad = 3;
   return (
     <rect
@@ -255,7 +267,7 @@ function Ring({ control }: { control: TouchControl }) {
       y={control.y - h / 2 - pad}
       width={w + 2 * pad}
       height={h + 2 * pad}
-      rx={(h + 2 * pad) / 2}
+      rx={control.kind === 'spot' ? pad : (h + 2 * pad) / 2}
       fill='none'
       stroke='var(--mantine-primary-color-filled)'
       strokeWidth={2}

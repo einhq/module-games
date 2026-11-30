@@ -2,7 +2,7 @@
 /** games-host — host a game for others to join: the service that runs its module's games runs it. */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
-import type { GameEntry, ServerInfo } from '@games/api';
+import { type GameEntry, MATCH_LIMIT_MOST, MATCH_LIMITS, type ServerInfo } from '@games/api';
 import { listGames, readModules } from '@games/catalog';
 import { gameServers, messageOf, moduleService, newId, readServer, waitFor, writeServer } from '@games/servers';
 
@@ -14,7 +14,7 @@ const SERVERS_FOLDER_MS = 10_000;
 
 const gamesHost = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
-  const flags = parseArgs(cmd.args, { string: ['max', 'mode'], unknown: collectUnknownFlags(unknown) });
+  const flags = parseArgs(cmd.args, { string: ['max', 'mode', 'bots', 'fill', 'frags', 'minutes'], unknown: collectUnknownFlags(unknown) });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
   const [moduleName, gameId, wanted] = flags._.map(String);
   const fail = async (message: string) => {
@@ -48,6 +48,35 @@ const gamesHost = async (cmd: Command): CmdReturn => {
   if (!mode || !spec.modes.some((found) => found.value === mode)) return await fail(`--mode is ${spec.modes.map((found) => found.value).join(' or ')}`);
   const maxPlayers = flags.max === undefined ? spec.defaultPlayers : Number(flags.max);
   if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > spec.maxPlayers) return await fail(`--max takes 2 to ${spec.maxPlayers} players`);
+  let bots: ServerInfo['bots'];
+  if (flags.bots !== undefined) {
+    const skills = spec.bots?.skills;
+    if (!skills) return await fail(`${module.title}'s games have no bots`);
+    if (game.bots === false) return await fail(`${game.title} has no bots`);
+    const modes = spec.bots?.modes;
+    if (modes && !modes.includes(mode)) {
+      return await fail(`Bots play ${spec.modes.filter((found) => modes.includes(found.value)).map((found) => found.value).join(' or ')} only`);
+    }
+    const skill = String(flags.bots);
+    if (!skills.some((found) => found.value === skill)) return await fail(`--bots is ${skills.map((found) => found.value).join(' or ')}`);
+    const fill = flags.fill === undefined ? maxPlayers : Number(flags.fill);
+    if (!Number.isInteger(fill) || fill < 2 || fill > maxPlayers) return await fail(`--fill takes 2 to ${maxPlayers} players, the --max`);
+    bots = { skill, fill };
+  } else if (flags.fill !== undefined) return await fail('--fill is for the bots of --bots');
+  // Each limit the module's engine has in the game and the mode, its host's or the usual one.
+  const limited = spec.limits && game.limits !== false ? spec.limits : undefined;
+  const limitsOf = limited && (!limited.modes || limited.modes.includes(mode)) ? limited : undefined;
+  const limits: NonNullable<ServerInfo['limits']> = {};
+  for (const kind of ['frags', 'minutes'] as const) {
+    const wantedLimit = flags[kind];
+    if (!limitsOf?.[kind]) {
+      if (wantedLimit !== undefined) return await fail(`${game.title} has no ${kind === 'frags' ? 'frag' : 'time'} limit${limited?.[kind] ? ` in ${mode}` : ''}`);
+      continue;
+    }
+    const limit = wantedLimit === undefined ? MATCH_LIMITS[kind] : Number(wantedLimit);
+    if (!Number.isInteger(limit) || limit < 0 || limit > MATCH_LIMIT_MOST) return await fail(`--${kind} takes 0 (none) to ${MATCH_LIMIT_MOST}`);
+    limits[kind] = limit;
+  }
   if (!(await cmd.sys.vfs.exists(cmd.access, moduleService(module.name)))) {
     return await fail(
       spec.transport === 'relay'
@@ -70,6 +99,8 @@ const gamesHost = async (cmd: Command): CmdReturn => {
     mode,
     maxPlayers,
     ...(spec.watchers ? { watchers: spec.watchers } : {}),
+    ...(bots ? { bots } : {}),
+    ...(limitsOf ? { limits } : {}),
     startedBy: user,
     startedAt: new Date().toISOString(),
     state: 'starting',
@@ -108,10 +139,32 @@ gamesHost.spec = {
   flags: [
     { name: 'max', type: 'number' as const, description: "how many may play, from 2 to the module's most; the module's usual number when not given" },
     { name: 'mode', type: 'string' as const, description: "how the game is played, one of the module's modes; its first when not given" },
+    {
+      name: 'bots',
+      type: 'string' as const,
+      description:
+        "bots play too, at this skill, one of the module's, for a game and a mode its module's bots play: they take the seats nobody has, and each gives theirs up as someone joins",
+    },
+    { name: 'fill', type: 'number' as const, description: 'how many play, bots among them, while nobody else has joined, from 2 to --max; --max when not given' },
+    {
+      name: 'frags',
+      type: 'number' as const,
+      description: "the frags a player reaches to end the match, 0 for no limit, for a game and a mode its module's engine has a frag limit in; 20 when not given",
+    },
+    {
+      name: 'minutes',
+      type: 'number' as const,
+      description: "the minutes a match lasts, 0 for no limit, for a game and a mode its module's engine has a time limit in; no limit when not given",
+    },
   ],
-  examples: ['games-host arcade demo', 'games-host arcade full arena2 --max 4 --mode coop'],
+  examples: [
+    'games-host arcade demo',
+    'games-host arcade full arena2 --max 4 --mode coop',
+    'games-host arcade full arena2 --max 8 --bots hard --fill 4',
+    'games-host arcade full arena2 --frags 30 --minutes 15',
+  ],
   returns:
-    'The hosted game as its server.json has it once it runs: id, module, game, path (where the game is), servers (the folder its hosted games are in), title, family, map, mode, maxPlayers, watchers (how many more may watch, a relayed game whose module says so), startedBy, startedAt, state and players.',
+    'The hosted game as its server.json has it once it runs: id, module, game, path (where the game is), servers (the folder its hosted games are in), title, family, map, mode, maxPlayers, watchers (how many more may watch, a relayed game whose module says so), bots (skill and fill, when it has bots), limits (frags and minutes that end a match, 0 for none, each the engine of its module has), startedBy, startedAt, state and players.',
 };
 
 export default gamesHost;

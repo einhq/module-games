@@ -255,6 +255,45 @@ export function useSideBoxes(shape: { width: number; height: number }): [(node: 
 /** A side's view as a `viewBox`. */
 export const viewBoxOf = (box: Box): string => `${box.x} ${box.y} ${box.width} ${box.height}`;
 
+type Spot = Extract<TouchControl, { kind: 'spot' }>;
+
+/** A spot's height, for its width `size`: its part of the frame's shape. */
+export const spotHeight = (spot: Spot): number => spot.size * spot.spot.height / spot.spot.width;
+
+/** How far past a spot's edge a finger still taps it, of its half-size: spots stand close, as a game's own buttons do. */
+const SPOT_REACH = 1.15;
+
+/** The spot a finger put down at `at` taps: the nearest one shown (`shown`) it is within reach of. */
+export function spotAt(controls: TouchControl[], at: Point, shown: (spot: Spot) => boolean = () => true): Spot | undefined {
+  let nearest: Spot | undefined;
+  let best = Infinity;
+  for (const control of controls) {
+    if (control.kind !== 'spot' || !shown(control)) continue;
+    const dx = Math.abs(at.x - control.x) / (control.size / 2);
+    const dy = Math.abs(at.y - control.y) / (spotHeight(control) / 2);
+    const far = Math.max(dx, dy);
+    if (far <= SPOT_REACH && far < best) [nearest, best] = [control, far];
+  }
+  return nearest;
+}
+
+/** A spot's key among the lit ones. */
+const spotKey = (spot: Spot): string => spot.id ?? `${spot.x},${spot.y}`;
+
+type Rect = Spot['spot'];
+
+/** Where `running` draws a spot's part of the frame now (`RunningGame.spot`): none while it draws it nowhere; the part its control names for a game that does not say. */
+const spotNow = (running: RunningGame, spot: Spot): Rect | undefined => spot.id && running.spot ? running.spot(spot.id) : spot.spot;
+
+/** The place on the frame a finger at `at` is over on `spot`, which shows `part` of it: kept within the part, the spot's edges its first and last pixels. */
+export function spotPoint(spot: Spot, part: Rect, at: Point): Point {
+  const along = (from: number, size: number) => Math.min(1, Math.max(0, from / size));
+  return {
+    x: part.x + along(at.x - (spot.x - spot.size / 2), spot.size) * (part.width - 1),
+    y: part.y + along(at.y - (spot.y - spotHeight(spot) / 2), spotHeight(spot)) * (part.height - 1),
+  };
+}
+
 /** The keys of the buttons a finger at `at` presses: each one it is within reach of. */
 const buttonsAt = (controls: TouchControl[], at: Point, toggles = false): string[] =>
   controls.flatMap((control) => {
@@ -312,12 +351,26 @@ class Fingers {
  * placed past the strip standing over the game. The strips take every finger put down on them; over
  * the game only the controls do, the rest being the game's. A finger put down on a d-pad steers it
  * until it is lifted, wherever it slides, its knob following it, and turns the game by the mouse at
- * each animation frame where the d-pad says `turn` (`turning`); elsewhere it presses the buttons
- * under it as it slides. With `look`, a finger dragged over the game between the strips moves the
- * mouse that far for each pixel (`GameTouch.look`).
+ * each animation frame where the d-pad says `turn` (`turning`); one put down on a spot clicks the
+ * game there, or is the game's on a spot that passes it through until it is lifted, and presses
+ * nothing else until then; elsewhere it presses the buttons under it
+ * as it slides. With `look`, a finger dragged over the game between the strips moves the mouse that
+ * far for each pixel (`GameTouch.look`). The spots' faces are copied from `frame`, the canvas the
+ * game's frame is on.
  */
-export function TouchSides({ controls, running, shape, look }: { controls: Sides; running: RunningGame; shape: { width: number; height: number }; look?: number }) {
+export function TouchSides({ controls, running, shape, look, frame }: {
+  controls: Sides;
+  running: RunningGame;
+  shape: { width: number; height: number };
+  look?: number;
+  frame(): CanvasImageSource | null;
+}) {
   const [held, setHeld] = useState<Set<string>>(() => new Set());
+  // The spot each finger was put down on, lit until it is lifted; and where on the frame each one on a
+  // spot that passes it through was last (`RunningGame.finger`).
+  const spotting = useRef(new Map<number, Spot>());
+  const passing = useRef(new Map<number, Point>());
+  const [lit, setLit] = useState<ReadonlySet<string>>(() => new Set());
   // Where each d-pad's knob is while a finger steers it, by the d-pad's id or place: the controls are given afresh each render.
   const [knobs, setKnobs] = useState<ReadonlyMap<string, Point>>(() => new Map());
   const [measure, boxes] = useSideBoxes(shape);
@@ -353,10 +406,15 @@ export function TouchSides({ controls, running, shape, look }: { controls: Sides
       tapping.current.clear();
       sliders.current.clear();
       looks.current.clear();
+      spotting.current.clear();
+      for (const [id, at] of passing.current) running.finger?.(id, 'up', at.x, at.y);
+      passing.current.clear();
       setKnobs(new Map());
       setSliderKnobs(new Map());
+      setLit(new Set());
     };
   }, [running]);
+  const lightSpots = () => setLit(new Set([...spotting.current.values()].map(spotKey)));
   const knob = (dpad: Dpad, at: Point | undefined) =>
     setKnobs((now) => {
       const next = new Map(now);
@@ -378,6 +436,30 @@ export function TouchSides({ controls, running, shape, look }: { controls: Sides
       const id = event.pointerId;
       if (down) {
         capture(event.currentTarget, id);
+        const spot = spotAt(placed, point, (each) => !!spotNow(running, each));
+        const rect = spot && spotNow(running, spot);
+        if (spot && rect) {
+          spotting.current.set(id, spot);
+          lightSpots();
+          navigator.vibrate?.(10);
+          if (!spot.through) return running.click?.(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          const on = spotPoint(spot, rect, point);
+          if (!running.finger) return running.click?.(on.x, on.y);
+          passing.current.set(id, on);
+          return running.finger(id, 'down', on.x, on.y);
+        }
+      }
+      const spotted = spotting.current.get(id);
+      if (spotted) {
+        const rect = passing.current.has(id) && spotNow(running, spotted);
+        if (rect) {
+          const on = spotPoint(spotted, rect, point);
+          passing.current.set(id, on);
+          running.finger?.(id, 'move', on.x, on.y);
+        }
+        return;
+      }
+      if (down) {
         const dpad = dpadAt(placed, point);
         const slider = dpad ? undefined : sliderAt(placed, point);
         if (dpad) steering.current.set(id, dpad);
@@ -405,6 +487,19 @@ export function TouchSides({ controls, running, shape, look }: { controls: Sides
     };
     const lift = (event: ReactPointerEvent<SVGSVGElement>) => {
       const id = event.pointerId;
+      const spotted = spotting.current.get(id);
+      if (spotted) {
+        spotting.current.delete(id);
+        const last = passing.current.get(id);
+        if (last) {
+          passing.current.delete(id);
+          // Lifted where it is, or where it was last should the game have hidden the spot meanwhile.
+          const rect = spotNow(running, spotted);
+          const on = rect ? spotPoint(spotted, rect, at(event)) : last;
+          running.finger?.(id, 'up', on.x, on.y);
+        }
+        return lightSpots();
+      }
       const dpad = steering.current.get(id);
       const slid = sliders.current.get(id);
       if (dpad) knob(dpad, undefined);
@@ -470,6 +565,8 @@ export function TouchSides({ controls, running, shape, look }: { controls: Sides
             ? <DpadShape key={index} dpad={control} held={held} knob={knobs.get(dpadKey(control))} />
             : control.kind === 'slider'
             ? <SliderShape key={index} slider={control} held={held} knob={sliderKnobs.get(sliderKey(control))} />
+            : control.kind === 'spot'
+            ? <SpotShape key={index} spot={control} lit={lit.has(spotKey(control))} frame={frame} where={() => spotNow(running, control)} />
             : <ButtonShape key={index} button={control} lit={held.has(control.key)} />
         )}
       </svg>
@@ -640,6 +737,38 @@ export function ButtonShape({ button, lit }: { button: Extract<TouchControl, { k
       >
         {label}
       </text>
+    </g>
+  );
+}
+
+/**
+ * A spot: its part of the game's frame, copied from `frame` at each animation frame and drawn
+ * pixelated at the spot's size, edged, and ringed while a finger is on it. With `where`, the part is
+ * where the game draws it now, and the spot is hidden while that is nowhere.
+ */
+export function SpotShape({ spot, lit, frame, where }: { spot: Spot; lit: boolean; frame(): CanvasImageSource | null; where?(): Rect | undefined }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const group = useRef<SVGGElement>(null);
+  const { width, height } = spot.spot;
+  useEffect(() => {
+    let request = requestAnimationFrame(function copy() {
+      const part = where ? where() : spot.spot;
+      if (group.current) group.current.style.display = part ? '' : 'none';
+      const source = frame();
+      const context = canvas.current?.getContext('2d');
+      if (part && source && context) context.drawImage(source, part.x, part.y, part.width, part.height, 0, 0, width, height);
+      request = requestAnimationFrame(copy);
+    });
+    return () => cancelAnimationFrame(request);
+  }, [frame, where, spot.spot, width, height]);
+  const h = spotHeight(spot);
+  const [left, top] = [spot.x - spot.size / 2, spot.y - h / 2];
+  return (
+    <g ref={group} pointerEvents='visiblePainted' opacity={lit ? 1 : 0.85}>
+      <foreignObject x={left} y={top} width={spot.size} height={h} pointerEvents='none'>
+        <canvas ref={canvas} width={width} height={height} aria-label={spot.label} style={{ display: 'block', width: '100%', height: '100%', imageRendering: 'pixelated' }} />
+      </foreignObject>
+      <rect x={left} y={top} width={spot.size} height={h} rx={2} fill='transparent' stroke={lit ? '#fff' : STROKE} strokeWidth={lit ? 2.5 : 1} />
     </g>
   );
 }

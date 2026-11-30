@@ -44,6 +44,26 @@ export type EmscriptenBuild = { glue: string; wasm: string };
 /** The bytes a lazily read file is fetched in, unless told otherwise. */
 export const CHUNK = 1 << 20;
 
+/** How long after a read one that goes on from it is a stream's, played as it is read, rather than the same read's next part. */
+const PACED_MS = 10;
+
+/** How many reads a lazy file remembers, for a stream's next read to go on from among others'. */
+const RECENT = 8;
+
+/** Each lazy file's background fetch of the pieces holding a range of its bytes, by its path in the engine's file system. */
+const lazyFiles = new Map<string, (from: number, to: number) => Promise<void>>();
+
+/**
+ * Fetch in the background, between the engine's ticks, the pieces of the lazy file at `path` that
+ * hold its bytes from `from` up to `to` and are not here yet, so the engine finds them here when it
+ * reads them: for an engine that knows what it will read soon, a player's model it has been told of.
+ * Resolves once each is in, or given up, read by the engine first or failed; a path that is no lazy
+ * file has nothing to fetch.
+ */
+export function fetchAhead(path: string, from: number, to: number): Promise<void> {
+  return lazyFiles.get(path)?.(from, to) ?? Promise.resolve();
+}
+
 /**
  * The file at `url` as a file at `path` of the engine's file system that is read from EiN: each
  * read takes the pieces of `chunk` bytes it falls in, each fetched once with a synchronous range
@@ -51,6 +71,16 @@ export const CHUNK = 1 << 20;
  * `size`, the first piece is fetched now and its `Content-Range` says it; a server that answers
  * with the whole file gives it all at once. `hooks` may have the pieces read before, which need no
  * request, keep each piece fetched, and hear how many bytes each fetch brought.
+ *
+ * The engine waits for each synchronous request, the whole game with it, so a stream it plays as it
+ * reads, a game's music say, would stop the game each time it reached a piece not here yet. A read
+ * that goes on, a while later (`PACED_MS`), from an earlier one, past the middle of its piece,
+ * fetches the next piece in the background, between the engine's ticks, so the stream finds it
+ * here. It goes on from the earlier read when it starts after that one's start and no further than
+ * its end: C's `fread` reads ahead into a buffer of its own, which a seek drops, so a stream's next
+ * read starts within the last one rather than at its end. A piece read before its background fetch
+ * is in is fetched at once, and that one given up; the reads a level loads in a burst fetch nothing
+ * ahead.
  */
 export function lazyFile(
   fs: EmscriptenFS,
@@ -62,9 +92,13 @@ export function lazyFile(
 ): void {
   const chunks = hooks?.pieces ?? new Map<number, Uint8Array>();
   let total = size;
+  // The pieces fetched ahead in the background, until each is in, and the last reads: where each started and ended, and when.
+  const ahead = new Map<number, { controller: AbortController; done: Promise<void> }>();
+  const recent: { from: number; to: number; time: number }[] = [];
   const piece = (index: number): Uint8Array => {
     const held = chunks.get(index);
     if (held) return held;
+    ahead.get(index)?.controller.abort();
     const start = index * chunk;
     const request = new XMLHttpRequest();
     request.open('GET', url, false);
@@ -92,6 +126,33 @@ export function lazyFile(
   if (total === undefined) piece(0);
   if (total === undefined || Number.isNaN(total)) throw new Error(`${url}: EiN did not say how large it is`);
   const length = total;
+  const fetchPiece = (index: number): Promise<void> => {
+    const start = index * chunk;
+    if (start >= length || chunks.has(index)) return Promise.resolve();
+    const fetching = ahead.get(index);
+    if (fetching) return fetching.done;
+    const end = Math.min(length, start + chunk);
+    const controller = new AbortController();
+    const done = fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal: controller.signal })
+      .then(async (response) => {
+        if (response.status !== 206) return await response.body?.cancel();
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (chunks.has(index) || bytes.length !== end - start) return;
+        chunks.set(index, bytes);
+        hooks?.fetched?.(bytes.length);
+        hooks?.keep?.(index, bytes);
+      })
+      // A piece not fetched ahead is fetched when it is read.
+      .catch(() => {})
+      .finally(() => ahead.delete(index));
+    ahead.set(index, { controller, done });
+    return done;
+  };
+  lazyFiles.set(path, async (from, to) => {
+    const pieces = [];
+    for (let index = Math.floor(Math.max(0, from) / chunk); index * chunk < Math.min(to, length); index++) pieces.push(fetchPiece(index));
+    await Promise.all(pieces);
+  });
   fs.mkdirTree(path.slice(0, path.lastIndexOf('/')) || '/');
   fs.writeFile(path, new Uint8Array(0));
   const node = fs.lookupPath(path).node;
@@ -109,6 +170,12 @@ export function lazyFile(
         buffer.set(bytes.subarray(from, from + part), offset + done);
         done += part;
       }
+      const now = performance.now();
+      const end = position + reading;
+      const streamed = recent.some(({ from, to, time }) => from < position && position <= to && now - time >= PACED_MS);
+      if (reading > 0 && streamed && end % chunk >= chunk / 2) void fetchPiece(Math.floor(end / chunk) + 1);
+      recent.push({ from: position, to: end, time: now });
+      if (recent.length > RECENT) recent.shift();
       return reading;
     },
   };

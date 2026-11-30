@@ -5,13 +5,14 @@ import type { GameAdapter, Kept, Written } from './adapter.ts';
 
 /**
  * Where `username` keeps what they have of the game `game` of the module `module`: its saved games
- * and settings, the files the adapter's `kept` names. A folder of their home's, one for each game,
- * so a save is only ever loaded into the game it was made in. Nobody else sees it.
+ * and settings, the files the adapter's `kept` names. A folder of their home's `.games`, one for each
+ * game, so a save is only ever loaded into the game it was made in, or into one that shares the
+ * game's folder (`GameEntry.saves`): `game` is the folder's game. Nobody else sees it.
  */
 export const savesFolder = (username: string, module: string, game: string): string => `${moduleFolder(username, module)}/${game}`;
 
-/** Where `username` keeps what they have of every game of the module `module`: the saves folders, and the files kept for all of them (`kept.shared`). */
-const moduleFolder = (username: string, module: string): string => `${homePath(username)}/.${module}`;
+/** Where `username` keeps what they have of every game of the module `module`, in their home's `.games` beside the other modules': the saves folders, and the files kept for all of them (`kept.shared`). */
+const moduleFolder = (username: string, module: string): string => `${homePath(username)}/.games/${module}`;
 
 /** The module's folder a game's saves folder `folder` is in. */
 const parentOf = (folder: string): string => folder.slice(0, folder.lastIndexOf('/'));

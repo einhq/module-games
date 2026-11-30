@@ -212,11 +212,33 @@ export const isExitStatus = (error: unknown): error is ExitStatus => (error as E
 /** An `ExitStatus` of `status`, as an engine's `onExit` hands `Boot.end`. */
 export const exitStatus = (status: number): ExitStatus => ({ name: 'ExitStatus', status });
 
-/** What an error ends a game with: Quit, or the message to show. */
+/**
+ * What an error ends a game with: Quit, or the message to show. A trap in the engine's WebAssembly,
+ * such as "memory access out of bounds", says where it was too (`engineFrames`).
+ */
 export function outcome(error: unknown): { quit: true } | { error: string } {
   if (error === undefined || (isExitStatus(error) && error.status === 0)) return { quit: true };
   if (isExitStatus(error)) return { error: `the game exited with status ${error.status}` };
-  return { error: String((error as Error | null)?.message ?? error) };
+  const message = String((error as Error | null)?.message ?? error);
+  const frames = engineFrames(error);
+  return { error: frames.length ? `${message}\nin ${frames.join(' < ')}` : message };
+}
+
+/**
+ * The innermost frames of WebAssembly in `error`'s stack, at most `count`, as the browser names
+ * them: a function by its name when the engine was built with names, else by its index
+ * (`wasm-function[123]`), each with the code's offset in the module, which reads against the same
+ * build with names. Chrome and Firefox write a frame as `at name (…:wasm-function[i]:0x…)` and
+ * `name@…:wasm-function[i]:0x…`; Safari has neither index nor offset.
+ */
+function engineFrames(error: unknown, count = 6): string[] {
+  const stack = String((error as Error | null)?.stack ?? '');
+  return stack.split('\n').flatMap((line) => {
+    const at = /wasm-function\[(\d+)\]:(0x[0-9a-f]+)/.exec(line);
+    if (!at) return [];
+    const name = /^\s*at ([^\s(]+) \(/.exec(line)?.[1] ?? /^([^@\s]+)@/.exec(line)?.[1];
+    return [`${name ?? `wasm-function[${at[1]}]`} ${at[2]}`];
+  }).slice(0, count);
 }
 
 /**

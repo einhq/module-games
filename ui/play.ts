@@ -18,8 +18,8 @@ export const fetchCommand = (module: string, id: string): string => `games-fetch
 
 /**
  * What the play page decides without the browser: the map a host is offered first, the frame's
- * shape, what a game that stopped says, and telling a game it is stopped. Import-free but for the
- * contract's types, so tests read it as it is.
+ * shape, what a game that stopped says, and telling a game it is paused or stopped. Import-free but
+ * for the contract's types, so tests read it as it is.
  */
 
 /** How many of the game's last printed lines an error shows: an engine that gives up prints why before it exits. */
@@ -66,14 +66,34 @@ export function modeLabel(spec: Pick<MultiplayerSpec, 'modes'> | undefined, mode
   return spec?.modes.find((each) => each.value === mode)?.label ?? mode;
 }
 
+/** What ends a match in a hosted game, as its join button says it: `to 20 frags`, `15 min`, `to 20 frags or 15 min`; nothing when nothing does. */
+export function limitsLine(limits: ServerInfo['limits']): string {
+  const frags = limits?.frags ? `to ${limits.frags} frag${limits.frags === 1 ? '' : 's'}` : '';
+  const minutes = limits?.minutes ? `${limits.minutes} min` : '';
+  return frags && minutes ? `${frags} or ${minutes}` : frags || minutes;
+}
+
 /**
  * What the frame's join button says of a hosted game under whose it is: its map, how it is played,
- * how many play, and how many watch, those in it past as many as play.
+ * what ends a match, how many play, and how many watch, those in it past as many as play; and
+ * whether bots play too, who are not among those counted.
  */
 export function serverLine(server: ServerInfo, spec?: Pick<MultiplayerSpec, 'modes'>): string {
   const playing = Math.min(server.players.length, server.maxPlayers);
   const watching = server.players.length - playing;
-  return `${server.map} · ${modeLabel(spec, server.mode).toLowerCase()} · ${playing}/${server.maxPlayers} playing${watching > 0 ? ` · ${watching} watching` : ''}`;
+  const ends = limitsLine(server.limits);
+  return `${server.map} · ${modeLabel(spec, server.mode).toLowerCase()}${ends ? ` ${ends}` : ''} · ${playing}/${server.maxPlayers} playing${
+    watching > 0 ? ` · ${watching} watching` : ''
+  }${server.bots ? ' · with bots' : ''}`;
+}
+
+/** Tell `running`, if any, whether the page holds it (`RunningGame.pause`); a game that fails to say so on the console. */
+export function holdGame(running: RunningGame | null | undefined, held: boolean): void {
+  try {
+    running?.pause?.(held);
+  } catch (error) {
+    console.warn(`the game did not ${held ? 'pause' : 'go on'}`, error);
+  }
 }
 
 /** Tell `running`, if any, that it is stopped (`RunningGame.stop`); a game that fails to stop says so on the console. */

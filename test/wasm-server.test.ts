@@ -1,7 +1,7 @@
 /**
  * A hosted game's server built with Emscripten runs in a worker of its own: it is given its files
- * at their paths and its command line, says it runs and who plays, hears a player leave, and a
- * server that quits as it starts is a start that failed.
+ * at their paths and its command line, says it runs and who plays, hears a player leave, is given
+ * files as it runs, and a server that quits as it starts is a start that failed.
  */
 import { assertEquals, assertRejects } from '@std/assert';
 import { ADMIN_ACCESS, type NodeVFS } from '@ein/testing';
@@ -90,6 +90,30 @@ Deno.test('a server is started with its files and its command line, says who pla
     game.left?.(42);
     await said.promise;
     assertEquals(statuses.at(-1), 'rover-server +map arena3 | /base/pak0.pak:3 42');
+  } finally {
+    game.stop();
+    await dispose();
+  }
+});
+
+Deno.test('a running server is given a file at its path', async () => {
+  const { cmd, dispose } = await installed();
+  const statuses: string[] = [];
+  const said = Promise.withResolvers<void>();
+  const io: ServerIo = {
+    send() {},
+    log() {},
+    status(_map, players) {
+      statuses.push(players[0].name);
+      if (players[0].name.includes('/base/maps/arena3.aas')) said.resolve();
+    },
+    ended() {},
+  };
+  const game = await startWasmServer(cmd, server(['rover-server', '+map', 'arena3']), io);
+  try {
+    game.write('/base/maps/arena3.aas', new Uint8Array(5));
+    await said.promise;
+    assertEquals(statuses.at(-1), '/base/pak0.pak:3,/base/maps/arena3.aas:5');
   } finally {
     game.stop();
     await dispose();

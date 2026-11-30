@@ -5,7 +5,7 @@
  */
 import { assertEquals } from '@std/assert';
 import type { CatalogGame } from '@games/api';
-import { gamesListOf, gamesListState, gameSort, shelve } from '../ui/shelf.ts';
+import { gamesListOf, gamesListState, gameSort, onPage, shelfCommand, shelve, shelvesWith } from '../ui/shelf.ts';
 
 const game = (module: string, title: string, added?: string): CatalogGame => ({ id: title, title, state: 'installed', module, ...(added ? { added } : {}) });
 
@@ -48,4 +48,27 @@ Deno.test('a game links back to the page narrowed as it was opened from', () => 
 
 Deno.test('a game opened some other way links back to every game', () => {
   for (const state of [null, undefined, {}, { gamesList: 7 }, { gamesList: '/elsewhere' }]) assertEquals(gamesListOf(state), '/games');
+});
+
+Deno.test('with the filter empty, a module with a shelf shows only its installed games on a shelf', () => {
+  const shelved = new Set(['rover']);
+  const of = (change: Partial<CatalogGame>): CatalogGame => ({ ...game('rover', 'Star Rover'), ...change });
+  assertEquals(onPage(of({}), shelved), false);
+  assertEquals(onPage(of({ shelves: [] }), shelved), false);
+  assertEquals(onPage(of({ shelves: ['own'] }), shelved), true);
+  assertEquals(onPage(of({ shelves: ['everyone'] }), shelved), true);
+  assertEquals(onPage(of({ state: 'offered' }), shelved), true);
+  assertEquals(onPage(game('tiles', 'Sky Tiles'), shelved), true);
+});
+
+Deno.test("a game's shelves with one put on or taken off, the module's first", () => {
+  const rover = { ...game('rover', 'Star Rover'), shelves: ['own' as const] };
+  assertEquals(shelvesWith(rover, 'everyone', true), ['everyone', 'own']);
+  assertEquals(shelvesWith(rover, 'own', false), []);
+  assertEquals(shelvesWith(game('rover', 'Rover Two'), 'own', true), ['own']);
+});
+
+Deno.test('the command that puts a game on a shelf or takes it off', () => {
+  assertEquals(shelfCommand("/groups/users/rover/Star Rover's.bin", 'own', true), `games-shelf '/groups/users/rover/Star Rover'\\''s.bin'`);
+  assertEquals(shelfCommand('/groups/users/rover/one', 'everyone', false), "games-shelf --everyone -d '/groups/users/rover/one'");
 });

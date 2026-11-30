@@ -1,0 +1,82 @@
+#!ts
+/** games-shelf — put games of a module with a shelf on your own shelf or, for the administrator, the module's, take them off, or list both. */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, isAdmin, parseArgs, reportUnknownFlags } from '@ein/client';
+import type { GameModule, ShelfEntry } from '@games/api';
+import { inFolder, readModules } from '@games/catalog';
+import { everyoneShelf, ownShelf, putOnShelf, readShelf, takeOffShelf } from '@games/shelves';
+
+const gamesShelf = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { boolean: ['everyone', 'd'], alias: { d: 'delete' }, unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const fail = async (message: string, code = 1) => {
+    await cmd.writeError(`games-shelf: ${message}\n`);
+    return code;
+  };
+  const shelved = (await readModules(cmd)).modules.filter((module) => module.shelf);
+  const own = ownShelf(cmd);
+  const paths = [...new Set(flags._.map(String))];
+
+  if (paths.length === 0) {
+    const entries: ShelfEntry[] = [];
+    for (const module of shelved) {
+      for (const link of await readShelf(cmd, everyoneShelf(module))) entries.push({ shelf: 'everyone', module: module.name, path: link.target });
+    }
+    for (const link of own ? await readShelf(cmd, own) : []) {
+      const module = shelved.find((each) => inFolder(each.folder, link.target));
+      if (module) entries.push({ shelf: 'own', module: module.name, path: link.target });
+    }
+    if (cmd.json) await cmd.writeJSON(entries satisfies ShelfEntry[]);
+    else if (entries.length === 0) await cmd.writeLn('No game is on a shelf.');
+    else for (const entry of entries) await cmd.writeLn(`${entry.shelf === 'everyone' ? 'everyone' : 'yours'}  ${entry.module}  ${entry.path}`);
+    return 0;
+  }
+
+  if (flags.everyone && !isAdmin(cmd.access)) return await fail("only the administrator puts games on a module's shelf for everyone");
+  if (!flags.everyone && !own) return await fail('sign in to have a shelf of your own');
+  // Every path is checked before any shelf changes, so a mistyped one changes nothing.
+  const byModule = new Map<GameModule, string[]>();
+  for (const path of paths) {
+    const module = shelved.find((each) => inFolder(each.folder, path));
+    if (!module) return await fail(`${path} is no game of a module with a shelf`, 2);
+    if (!flags.d && !await cmd.sys.vfs.exists(cmd.access, path)) return await fail(`${path}: there is no such game`, 2);
+    byModule.set(module, [...byModule.get(module) ?? [], path]);
+  }
+  try {
+    for (const [module, targets] of byModule) {
+      const folder = flags.everyone ? everyoneShelf(module) : own!;
+      // The module's shelf is the administrator's, read by everyone who reads the module's folder; a person's own is theirs alone.
+      if (flags.d) await takeOffShelf(cmd, folder, targets);
+      else await putOnShelf(cmd, folder, targets, flags.everyone ? 0o755 : 0o700);
+    }
+  } catch (error) {
+    return await fail(error instanceof Error ? error.message : String(error));
+  }
+  if (cmd.json) await cmd.writeJSON({ ok: true });
+  else for (const path of paths) await cmd.writeLn(`${flags.d ? 'Taken off' : 'Put on'} ${flags.everyone ? "the module's shelf" : 'your shelf'}: ${path}`);
+  return 0;
+};
+
+gamesShelf.spec = {
+  name: 'games-shelf',
+  effect: 'write' as const,
+  description:
+    "Put games of a module with a shelf on your own shelf, which the Games page shows you, or with --everyone, as the administrator, on the module's, which it shows everyone; -d takes them off. Without a path, list what is on both",
+  args: [
+    { name: 'path', writes: true, type: 'path' as const, variadic: true, description: 'the games, where they are, as games-list lists them' },
+  ],
+  flags: [
+    { name: 'everyone', writes: true, type: 'bool' as const, description: "the module's shelf, which shows the games to everyone who reads its folder; the administrator's" },
+    { name: 'd', writes: true, type: 'bool' as const, description: 'take the games off the shelf' },
+  ],
+  examples: [
+    'games-shelf',
+    'games-shelf /groups/users/rover/star-rover',
+    'games-shelf --everyone /groups/users/rover/star-rover',
+    'games-shelf -d /groups/users/rover/star-rover',
+  ],
+  returns: 'Without a path, the games on a shelf (the shelf, everyone or own; the module; where the game is). With paths, { ok: true } in JSON mode.',
+};
+
+export default gamesShelf;

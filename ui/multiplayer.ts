@@ -16,9 +16,14 @@ const SERVERS_COMMAND = 'games-servers';
 /** How long a relayed game's player waits for the relay to seat them. */
 const SEAT_MS = 15_000;
 
-/** Host `module`'s `game` on `map` for `maxPlayers` in `mode` (`games-host`), which answers once it runs. */
-export async function hostServer(module: string, game: string, map: string, maxPlayers: number, mode: string): Promise<ServerInfo> {
-  return await execCommand<ServerInfo>(`games-host ${shq(module)} ${shq(game)} ${shq(map)} --max ${maxPlayers} --mode ${shq(mode)}`);
+/** How a game is hosted: on which map, for how many, in which mode, with which bots, and what ends a match. */
+export type Hosting = Pick<ServerInfo, 'map' | 'maxPlayers' | 'mode' | 'bots' | 'limits'>;
+
+/** Host `module`'s `game` as `hosting` says (`games-host`), which answers once it runs. */
+export async function hostServer(module: string, game: string, { map, maxPlayers, mode, bots, limits }: Hosting): Promise<ServerInfo> {
+  const cpu = bots ? ` --bots ${shq(bots.skill)} --fill ${bots.fill}` : '';
+  const ends = `${limits?.frags === undefined ? '' : ` --frags ${limits.frags}`}${limits?.minutes === undefined ? '' : ` --minutes ${limits.minutes}`}`;
+  return await execCommand<ServerInfo>(`games-host ${shq(module)} ${shq(game)} ${shq(map)} --max ${maxPlayers} --mode ${shq(mode)}${cpu}${ends}`);
 }
 
 /** The command that lists the games hosted of the game in the folder `game`, which a page asks again and again. */

@@ -1,13 +1,14 @@
 /**
  * What the play page decides without a browser: the map a host is offered first, the frame's shape
  * and pixels, what a stopped game says, when a game ended on Quit, the keys and buttons a game holds,
- * each going up to it once and all let go of at once, and telling a game it is stopped.
+ * each going up to it once and all let go of at once, the steps a turn of the wheel takes, and
+ * telling a game it is stopped.
  */
 import { assert, assertEquals, assertFalse } from '@std/assert';
 import type { ServerInfo } from '../lib/api.ts';
 import { quitted, type RunningGame } from '../ui/adapter.ts';
-import { HeldInput } from '../ui/input.ts';
-import { describe, firstMap, frameWidth, modeLabel, pixelated, serverLine, stopGame } from '../ui/play.ts';
+import { HeldInput, WheelSteps } from '../ui/input.ts';
+import { describe, firstMap, frameWidth, holdGame, limitsLine, modeLabel, pixelated, serverLine, stopGame } from '../ui/play.ts';
 
 Deno.test('a host is offered the first of the default maps the game has, else its first map', () => {
   assertEquals(firstMap(['m1', 'dm2', 'dm1'], { defaultMaps: ['dm1', 'dm2'] }), 'dm1');
@@ -25,6 +26,19 @@ Deno.test("a mode is shown by the module's name for it, and a hosted game's line
   // Those in it past as many as play watch.
   const watched = { ...server, maxPlayers: 2, watchers: 4, players: [{ name: 'a' }, { name: 'b' }, { name: 'c' }] } as ServerInfo;
   assertEquals(serverLine(watched, spec), 'm1 · cooperative · 2/2 playing · 1 watching');
+  // Bots are not counted among those who play.
+  assertEquals(serverLine({ ...server, bots: { skill: 'hard', fill: 4 } }, spec), 'm1 · cooperative · 2/8 playing · with bots');
+});
+
+Deno.test('a hosted game says what ends a match in it, after its mode: a frag limit, a time limit, either, or none', () => {
+  assertEquals(limitsLine({ frags: 20, minutes: 0 }), 'to 20 frags');
+  assertEquals(limitsLine({ frags: 1 }), 'to 1 frag');
+  assertEquals(limitsLine({ minutes: 15 }), '15 min');
+  assertEquals(limitsLine({ frags: 30, minutes: 15 }), 'to 30 frags or 15 min');
+  assertEquals(limitsLine({ frags: 0, minutes: 0 }), '');
+  assertEquals(limitsLine(undefined), '');
+  const server = { map: 'dm1', mode: 'deathmatch', maxPlayers: 8, players: [{ name: 'a' }], limits: { frags: 20, minutes: 0 } } as ServerInfo;
+  assertEquals(serverLine(server, { modes: [{ value: 'deathmatch', label: 'Deathmatch' }] }), 'dm1 · deathmatch to 20 frags · 1/8 playing');
 });
 
 Deno.test('the frame is as wide as its container, or as its height less the line under it allows at its shape', () => {
@@ -128,4 +142,35 @@ Deno.test('a game is told it is stopped, and one that fails to stop, or has no s
   });
   stopGame(running);
   stopGame(null);
+});
+
+Deno.test('a game is told whether it is held, and one that fails to pause, or has no pause, is left as it is', () => {
+  const { running } = fakeGame([]);
+  const told: boolean[] = [];
+  const pausing = { ...running, pause: (paused: boolean) => told.push(paused) };
+  holdGame(pausing, true);
+  holdGame(pausing, false);
+  assertEquals(told, [true, false]);
+  holdGame({
+    ...running,
+    pause: () => {
+      throw new Error('gone');
+    },
+  }, true);
+  holdGame(running, true);
+  holdGame(null, false);
+});
+
+Deno.test('a notch of the wheel split into several events is one step, and a long turn a step for each 150 pixels after the first', () => {
+  let now = 0;
+  const wheel = new WheelSteps(() => now);
+  const turn = (deltaY: number, deltaMode = 0, after = 10) => {
+    now += after;
+    return wheel.turn(deltaY, deltaMode);
+  };
+  assertEquals([turn(40), turn(40), turn(40)], [1, 0, 0]);
+  assertEquals([turn(120, 0, 200), turn(120, 0, 30), turn(120, 0, 30)], [1, 0, 1]);
+  assertEquals([turn(-40), turn(-40)], [1, 0], 'turned the other way');
+  assertEquals([turn(-3, 1, 200), turn(-3, 1), turn(-3, 1)], [1, 0, 1], 'counted in lines');
+  assertEquals([turn(1, 2, 200), turn(1, 2)], [1, 1], 'counted in pages');
 });

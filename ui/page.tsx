@@ -13,6 +13,7 @@ import {
   SegmentedControl,
   Select,
   Stack,
+  Switch,
   Text,
   Tooltip,
   UnstyledButton,
@@ -24,20 +25,35 @@ import { fileUrl, formatBytes, shq } from '@ein/ui/lib';
 import { currentUser, execCommand, heldLinks, notify } from '@ein/ui/signals';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
-import type { GameEntry, GameModule, GamesCatalog, MultiplayerSpec, ServerInfo } from '../lib/api.ts';
+import { type GameEntry, type GameModule, type GamesCatalog, MATCH_LIMIT_MOST, MATCH_LIMITS, type MultiplayerSpec, type ServerInfo } from '../lib/api.ts';
 import { type GameAdapter, type Progress as StartProgress, quitted, type RunningGame, type Sound } from './adapter.ts';
 import { useGameInput } from './input.ts';
 import { KEYS_PANEL_MAX, KEYS_PANEL_MIN, KEYS_PANEL_MIN_HEADER, KeysDialog, KeysPanel, useKeyboard, useWidth } from './keys.tsx';
-import { useGameElement, useGameLoop } from './loop.ts';
+import { useGameElement, useGameLoop, useGameOverlay, useGameView, viewStyle } from './loop.ts';
 import { SERVER_ADDRESS } from '@games/net';
-import { hostServer, type Link, openRelay, RelayLobby, serversCommand, ServersNetwork, stopServer } from './multiplayer.ts';
-import { DEFAULT_FRAME, describe, fetchable, fetchCommand, firstMap, type FrameSize, frameWidth, gamesOf, LOG_TAIL, pixelated, serverLine, stopGame } from './play.ts';
+import { type Hosting, hostServer, type Link, openRelay, RelayLobby, serversCommand, ServersNetwork, stopServer } from './multiplayer.ts';
+import {
+  DEFAULT_FRAME,
+  describe,
+  fetchable,
+  fetchCommand,
+  firstMap,
+  type FrameSize,
+  frameWidth,
+  gamesOf,
+  holdGame,
+  LOG_TAIL,
+  pixelated,
+  serverLine,
+  stopGame,
+} from './play.ts';
 import { gamesListOf } from './shelf.ts';
 import { useKept } from './kept.ts';
 import { openSound } from './sound.ts';
 import { laidOut, shown } from './layout.ts';
 import { TouchEditor, useTouchLayout } from './touch-layout.tsx';
 import { landscapeFullscreen, TouchSides, useHeldUpright, useLandscape, useTouchScreen, useTurned } from './touch.tsx';
+import { TouchKeyboard } from './touch-keyboard.tsx';
 
 /** How long after leaving fullscreen the screen's turns are the browser letting go of landscape, not the player turning it. */
 const LET_GO_MS = 1000;
@@ -176,6 +192,8 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   const canvas = useRef<HTMLCanvasElement>(null);
   // Where a game that shows its frames itself (`RunningGame.element`) has its element.
   const holder = useRef<HTMLDivElement>(null);
+  // Inside the holder, what the frame is drawn on, moved so the part of it the game shows fills the holder (`RunningGame.view`).
+  const layer = useRef<HTMLDivElement>(null);
   const engine = useRef<RunningGame | null>(null);
   const sound = useRef<Sound | null>(null);
   // The connection to the relay, while a relayed game is played, and the network of the game's
@@ -398,10 +416,10 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     // Quit from the game's menu leaves the page as it was before Play.
     setState(quitted(error) ? { kind: 'idle' } : { kind: 'error', message: describe(error, log.current) });
   }, (width, height) => setDrawn({ width, height }));
-  useGameElement(running, holder);
+  useGameElement(running, layer);
   // A game played with a gamepad, or watched, gets no touches, so the screen is kept awake while it runs.
   useWakeLock(!!running && !paused);
-  const { locked, focused, fullscreen, toggleFullscreen } = useGameInput(running, frame, adapter.pointer === true, handheld);
+  const { locked, focused, fullscreen, toggleFullscreen } = useGameInput(running, frame, adapter.pointer ?? false, handheld);
 
   // On a touch screen a game is shown fullscreen in landscape, with its controls beside it where its
   // module has them; where a
@@ -413,6 +431,11 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   const landscape = useLandscape();
   const held = paused && !!running;
   const touchPlay = handheld && !!running && !held && landscape && (fullscreen || !document.fullscreenEnabled);
+  // Played, so on a touch screen, the game may show only a part of its frame (`RunningGame.view`), at that part's shape, and controls of its own over it.
+  const inPlay = handheld ? touchPlay : !!running && !held;
+  const view = useGameView(running, inPlay);
+  const showing = view ?? shape;
+  useGameOverlay(running, frame, inPlay);
   // The game's touch layout, kept with it for everyone (`useTouchLayout`), and laid out over the paused
   // game, fullscreen in landscape as it is played, by whoever is signed in (Edit controls).
   const touchLayout = useTouchLayout(installed ? game.path : undefined);
@@ -475,13 +498,18 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   const [side, sideWidth, sideHeight] = useSide(panel);
   const clear = aside && sideWidth ? Math.max(240, topWidth - sideWidth - 64) : undefined;
 
-  // A hidden page draws no frames, so the game stands still; its sound and music wait with it, as they do while it is paused.
+  // A hidden page draws no frames, so the game stands still; its sound and music wait with it, as they
+  // do while it is paused. A game that runs on by itself is told to stand still (`RunningGame.pause`).
   useEffect(() => {
-    const hold = () => sound.current?.hold(document.hidden || paused);
+    const hold = () => {
+      const still = document.hidden || paused;
+      sound.current?.hold(still);
+      holdGame(running, still);
+    };
     hold();
     document.addEventListener('visibilitychange', hold);
     return () => document.removeEventListener('visibilitychange', hold);
-  }, [paused]);
+  }, [paused, running]);
 
   const toggleMuted = () => {
     const next = !muted;
@@ -503,13 +531,16 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
 
   // How many pictures the page has taken of the game, which its cover's address carries.
   const [taken, setTaken] = useState(0);
-  // The frame on the screen as the game's picture, at the game's own size: the canvas holds it as
-  // the game drew it last, the game's own when it shows its frames itself (`RunningGame.element`),
-  // and the game goes on running while it is written to the module's `coverPath`, in place of what
-  // was there.
-  const takeCover = useCallback(async () => {
+  // The canvas the game's frame is on, as the game drew it last: the game's own when it shows its
+  // frames itself (`RunningGame.element`), else the page's.
+  const frameCanvas = useCallback((): HTMLCanvasElement | null => {
     const own = running?.element;
-    const node = own ? (own instanceof HTMLCanvasElement ? own : own.querySelector('canvas')) : canvas.current;
+    return own ? (own instanceof HTMLCanvasElement ? own : own.querySelector('canvas')) : canvas.current;
+  }, [running]);
+  // The frame on the screen as the game's picture, at the game's own size (`frameCanvas`), and the
+  // game goes on running while it is written to the module's `coverPath`, in place of what was there.
+  const takeCover = useCallback(async () => {
+    const node = frameCanvas();
     const path = game?.coverPath;
     if (!game || !node || !path) return;
     try {
@@ -527,7 +558,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     } catch (error) {
       failed(`${game.title}'s picture was not taken`)(error);
     }
-  }, [game, refresh, running]);
+  }, [game, refresh, frameCanvas]);
 
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
   const remove = useCallback(() => {
@@ -566,10 +597,10 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   const [starting, setStarting] = useState(false);
 
   // A server of the game, which runs until it is stopped or nobody plays on it.
-  const startServer = useCallback((map: string, maxPlayers: number, mode: string) => {
+  const startServer = useCallback((hosting: Hosting) => {
     setHosting(false);
     setStarting(true);
-    hostServer(adapter.module, id, map, maxPlayers, mode).then(() => servers.refetch(), failed('The server did not start')).finally(() => setStarting(false));
+    hostServer(adapter.module, id, hosting).then(() => servers.refetch(), failed('The server did not start')).finally(() => setStarting(false));
   }, [adapter.module, id, servers.refetch]);
   const stopHosted = useCallback((server: ServerInfo) => {
     const playing = server.players.length;
@@ -605,7 +636,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       {state.kind === 'running' && status ? `${status} ` : ''}
       {state.kind !== 'running' || handheld
         ? ''
-        : adapter.pointer
+        : adapter.pointer === true
         ? locked
           ? 'Escape gives the mouse back. '
           : state.running.menu
@@ -749,26 +780,29 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
             ref={holder}
             pos='relative'
             style={{
-              width: frameWidth(shape),
-              aspectRatio: `${shape.width} / ${shape.height}`,
+              width: frameWidth(showing),
+              aspectRatio: `${showing.width} / ${showing.height}`,
               minHeight: 0,
               background: '#000',
               flex: 'none',
+              overflow: 'hidden',
             }}
           >
-            <canvas
-              ref={canvas}
-              width={drawn.width}
-              height={drawn.height}
-              // The pointer would stand over the game's view; once the game has the mouse the browser hides it anyway.
-              style={{
-                width: '100%',
-                height: '100%',
-                imageRendering: pixelated(drawn, shownPixels) ? 'pixelated' : 'auto',
-                display: running?.element ? 'none' : 'block',
-                cursor: state.kind === 'running' ? 'none' : undefined,
-              }}
-            />
+            <div ref={layer} style={{ position: 'absolute', ...viewStyle(shape, view) }}>
+              <canvas
+                ref={canvas}
+                width={drawn.width}
+                height={drawn.height}
+                // The pointer would stand over the game's view; once the game has the mouse the browser hides it anyway.
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  imageRendering: pixelated(drawn, shownPixels) ? 'pixelated' : 'auto',
+                  display: running?.element ? 'none' : 'block',
+                  cursor: state.kind === 'running' ? 'none' : undefined,
+                }}
+              />
+            </div>
             {(state.kind !== 'running' || waiting || held) && !editView && (
               <Stack
                 pos='absolute'
@@ -837,13 +871,20 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
             )}
           </Box>
           {touchPlay && touch && game && running && (
-            <TouchSides controls={shown(laidOut(touch.controls(game, kept.files), touchLayout.layout))} running={running} shape={shape} look={touch.look} />
+            <TouchSides
+              controls={shown(laidOut(touch.controls(game, kept.files), touchLayout.layout))}
+              running={running}
+              shape={showing}
+              look={touch.look}
+              frame={frameCanvas}
+            />
           )}
           {editView && touch && game && (
             <TouchEditor
               sides={touch.controls(game, kept.files)}
               layout={touchLayout.layout}
               shape={shape}
+              frame={frameCanvas}
               onCancel={() => setEditing(false)}
               onDone={(next) => {
                 setEditing(false);
@@ -854,30 +895,41 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
               }}
             />
           )}
-          {touchPlay && !sensed && (
-            // Where the phone does not say how it is held, the way to pause besides Back: at the top, over the game's edge.
-            <UnstyledButton
-              onClick={pause}
-              aria-label='Pause'
-              data-game-pause
+          {touchPlay && (!sensed || (touch?.keyboard && running)) && (
+            // At the top, over the game's edge: where the phone does not say how it is held, the way to pause
+            // besides Back; and for a game that takes text, the phone's keyboard (`TouchKeyboard`).
+            <div
               style={{
                 position: 'absolute',
                 top: 'max(8px, env(safe-area-inset-top))',
                 left: '50%',
                 transform: 'translateX(-50%)',
                 zIndex: 2,
-                width: 40,
-                height: 40,
-                borderRadius: '50%',
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: 'rgba(0, 0, 0, 0.35)',
-                border: '1px solid rgba(255, 255, 255, 0.45)',
+                gap: 12,
               }}
             >
-              <TablerIcon name='player-pause-filled' size={20} color='rgba(255, 255, 255, 0.85)' />
-            </UnstyledButton>
+              {!sensed && (
+                <UnstyledButton
+                  onClick={pause}
+                  aria-label='Pause'
+                  data-game-pause
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: '50%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: 'rgba(0, 0, 0, 0.35)',
+                    border: '1px solid rgba(255, 255, 255, 0.45)',
+                  }}
+                >
+                  <TablerIcon name='player-pause-filled' size={20} color='rgba(255, 255, 255, 0.85)' />
+                </UnstyledButton>
+              )}
+              {touch?.keyboard && running && <TouchKeyboard running={running} />}
+            </div>
           )}
         </Box>
       )}
@@ -1142,21 +1194,39 @@ function ConfirmDialog({ confirmation, onClose }: { confirmation: Confirmation |
   );
 }
 
-/** The most modes the start dialog shows side by side; more are a list. */
+/** The most modes, or bots' skills, the start dialog shows side by side; more are a list. */
 const MODES_SIDE_BY_SIDE = 3;
 
-/** Start a server of `game`: on which map, in which of the module's modes, and for how many; each asked only when there is a choice. */
+/**
+ * Start a server of `game`: on which map, in which of the module's modes, for how many, with
+ * bots or not, at which skill and up to how many, where the module's play the game and the
+ * mode, and at how many frags or minutes a match ends, where the module's engine has such limits
+ * in the mode; each asked only when there is a choice.
+ */
 function StartDialog({ opened, game, spec, onClose, onStart }: {
   opened: boolean;
   game: GameEntry;
   spec: MultiplayerSpec;
   onClose: () => void;
-  onStart: (map: string, maxPlayers: number, mode: string) => void;
+  onStart: (hosting: Hosting) => void;
 }) {
   const maps = game.maps ?? [];
+  const skills = game.bots === false ? [] : spec.bots?.skills ?? [];
   const [map, setMap] = useState<string | null>(null);
   const [mode, setMode] = useState(spec.modes[0]?.value ?? '');
+  // Bots for the mode chosen, when they play it.
+  const bots = skills.length > 0 && (!spec.bots?.modes || spec.bots.modes.includes(mode));
   const [maxPlayers, setMaxPlayers] = useState<number>(spec.defaultPlayers);
+  const [cpu, setCpu] = useState(false);
+  const [skill, setSkill] = useState(skills[0]?.value ?? '');
+  const [fill, setFill] = useState<number>(spec.defaultPlayers);
+  // As many as may play at most: fewer seats leave fewer to fill.
+  const filled = Math.min(fill, maxPlayers);
+  // The limits the module's engine has in the mode chosen.
+  const limited = spec.limits && game.limits !== false && (!spec.limits.modes || spec.limits.modes.includes(mode)) ? spec.limits : undefined;
+  const [frags, setFrags] = useState<number>(MATCH_LIMITS.frags);
+  const [minutes, setMinutes] = useState<number>(MATCH_LIMITS.minutes);
+  const limits = limited && { ...(limited.frags ? { frags } : {}), ...(limited.minutes ? { minutes } : {}) };
   useEffect(() => {
     if (opened) setMap(firstMap(maps, spec) ?? null);
   }, [opened, game.id]);
@@ -1169,7 +1239,7 @@ function StartDialog({ opened, game, spec, onClose, onStart }: {
       subtitle={game.title}
       size='md'
       floating
-      onSubmit={() => map && onStart(map, maxPlayers, mode)}
+      onSubmit={() => map && onStart({ map, maxPlayers, mode, ...(bots && cpu ? { bots: { skill, fill: filled } } : {}), ...(limits ? { limits } : {}) })}
     >
       {maps.length > 1 && (
         <Select
@@ -1195,6 +1265,55 @@ function StartDialog({ opened, game, spec, onClose, onStart }: {
           value={maxPlayers}
           onChange={(value) => setMaxPlayers(Math.min(spec.maxPlayers, Number(value) || spec.defaultPlayers))}
         />
+      )}
+      {bots && (
+        <Switch
+          label='Bots'
+          description='They take the seats nobody has, and give each up as someone joins.'
+          checked={cpu}
+          onChange={(event) => setCpu(event.currentTarget.checked)}
+          data-game-start-bots
+        />
+      )}
+      {bots && cpu && (skills.length > MODES_SIDE_BY_SIDE
+        ? <Select label='Skill' data={skills} value={skill} onChange={(value) => value && setSkill(value)} allowDeselect={false} />
+        : skills.length > 1 && <SegmentedControl value={skill} onChange={setSkill} data={skills} />)}
+      {bots && cpu && maxPlayers > 2 && (
+        <NumberInput
+          label='Fill up to'
+          suffix=' players'
+          min={2}
+          max={maxPlayers}
+          value={filled}
+          onChange={(value) => setFill(Math.min(maxPlayers, Number(value) || maxPlayers))}
+        />
+      )}
+      {limited && (
+        <Group grow align='flex-start'>
+          {limited.frags && (
+            <NumberInput
+              label='Frag limit'
+              description='0 for none'
+              min={0}
+              max={MATCH_LIMIT_MOST}
+              value={frags}
+              onChange={(value) => setFrags(Math.min(MATCH_LIMIT_MOST, Math.max(0, Math.round(Number(value) || 0))))}
+              data-game-start-frags
+            />
+          )}
+          {limited.minutes && (
+            <NumberInput
+              label='Time limit'
+              description='0 for none'
+              suffix=' min'
+              min={0}
+              max={MATCH_LIMIT_MOST}
+              value={minutes}
+              onChange={(value) => setMinutes(Math.min(MATCH_LIMIT_MOST, Math.max(0, Math.round(Number(value) || 0))))}
+              data-game-start-minutes
+            />
+          )}
+        </Group>
       )}
       <Text size='xs' c='dimmed'>
         EiN runs the server until you stop it or nobody plays on it for a while. Join at the foot of the game's frame enters it, for everyone here who has the game and anyone

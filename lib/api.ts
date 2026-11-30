@@ -51,6 +51,22 @@ export type GameEntry = {
   hostable?: boolean;
   /** A game that reads nothing but its own files, as a shareware episode does: dropped files are never put into it. */
   sealed?: boolean;
+  /**
+   * Whether its module's bots (`MultiplayerSpec.bots`) play it, for a module with games of
+   * more than one engine: false for a game hosted without them. True when left out.
+   */
+  bots?: boolean;
+  /**
+   * Whether its module's limits (`MultiplayerSpec.limits`) end a match in it, for a module with
+   * games of more than one engine: false for a game whose engine has none. True when left out.
+   */
+  limits?: boolean;
+  /**
+   * An installed game whose player's files are another game's of its module, by that game's id: its
+   * saves folder is that game's (`~/.games/<module>/<saves>`), as an expansion set up over its game
+   * shares the game's saved games. Its own id when left out.
+   */
+  saves?: string;
 };
 
 /**
@@ -80,6 +96,12 @@ export type DropRule = {
   families?: string[];
 };
 
+/** What ends a match where the module's engine has it, unless its host says otherwise: 20 frags, and no time limit. */
+export const MATCH_LIMITS = { frags: 20, minutes: 0 } as const;
+
+/** The most frags or minutes a match is set to end at, which every engine's settings hold. */
+export const MATCH_LIMIT_MOST = 255;
+
 /** How a module's games are played together: the modes a game is hosted in, how many may play and watch, and which map a host is offered first. */
 export type MultiplayerSpec = {
   /** What the modes are called, by what the module's server takes: `deathmatch` → `Deathmatch`. The first is the default. */
@@ -93,6 +115,21 @@ export type MultiplayerSpec = {
    * of those seated plays and who watches is the module's engine's to say.
    */
   watchers?: number;
+  /**
+   * The bots the module's engine plays, when it has them: the skills they play at, worst
+   * first, by what the module's engine takes, and the modes they play in, by value, every mode when
+   * not given. Who hosts a game chooses one, or none, and how many play while nobody else has
+   * joined (`ServerInfo.bots`). A game says when its module's bots do not play it
+   * (`GameEntry.bots`).
+   */
+  bots?: { skills: { value: string; label: string }[]; modes?: string[] };
+  /**
+   * What ends a match, when the module's engine has it: a player's frags reaching a number
+   * (`frags`), minutes played (`minutes`), or both, in the modes listed by value, every mode when not
+   * given. Who hosts a game sets each, from `MATCH_LIMITS`, 0 for none (`ServerInfo.limits`). A game
+   * says when they do not hold in it (`GameEntry.limits`).
+   */
+  limits?: { frags?: boolean; minutes?: boolean; modes?: string[] };
   /**
    * How the players' datagrams travel: `server`, to a server the module's own service runs, which
    * answers each player (`GameServers` with the module's `ServerEngine`); `relay`, between the
@@ -151,6 +188,12 @@ type GamesDropIn = {
   drops?: DropRule[];
   /** How its games are played together, when they can be; its own service runs the games hosted. */
   multiplayer?: MultiplayerSpec;
+  /**
+   * Whether the Games page shows its installed games only once they are on a shelf (`Shelf`), as a
+   * module with hundreds of games does: the page's filter finds the others. Every game shows when
+   * left out.
+   */
+  shelf?: boolean;
 };
 
 /**
@@ -162,10 +205,22 @@ type GamesDropIn = {
 export type GameModule = GamesDropIn & { name: string; help?: string };
 
 /**
- * A game on the Games page: the entry, the module it is from, and, for an installed game with a
- * `path`, when it was added, as the node at its path was made (ISO 8601).
+ * A shelf, a folder of softlinks to the games on it, for the games of a module with `shelf`:
+ * `everyone`, the module's own in its folder (`<folder>/.shelf`), which the administrator puts games
+ * on for everyone who reads the folder; `own`, a person's in their home (`~/.games/.shelf`), shown
+ * to them alone.
  */
-export type CatalogGame = GameEntry & { module: string; added?: string };
+export type Shelf = 'everyone' | 'own';
+
+/**
+ * A game on the Games page: the entry, the module it is from, and, for an installed game with a
+ * `path`, when it was added, as the node at its path was made (ISO 8601), and, for one of a module
+ * with `shelf`, the shelves it is on.
+ */
+export type CatalogGame = GameEntry & { module: string; added?: string; shelves?: Shelf[] };
+
+/** A game on a shelf, as `games-shelf` lists it: the shelf, the game's module, and where the game is. */
+export type ShelfEntry = { shelf: Shelf; module: string; path: string };
 
 /**
  * What `games-list` answers: the game modules, their games, installed ones first, and what could
@@ -205,6 +260,17 @@ export type ServerInfo = {
   maxPlayers: number;
   /** How many more may join it to watch, the module's `multiplayer.watchers`. */
   watchers?: number;
+  /**
+   * The bots in it, when its host chose them: they take the seats nobody has until `fill`
+   * play, from 2 to `maxPlayers`, at `skill`, one of the module's `multiplayer.bots.skills`, and
+   * each gives up their seat as someone joins. `players` lists the people alone.
+   */
+  bots?: { skill: string; fill: number };
+  /**
+   * What ends a match in it, each the module's `multiplayer.limits` has for its mode: the frags a
+   * player reaches, the minutes played; 0 for none. The match ends at whichever comes first.
+   */
+  limits?: { frags?: number; minutes?: number };
   /** Who hosted it, and when (ISO 8601). */
   startedBy: string;
   startedAt: string;

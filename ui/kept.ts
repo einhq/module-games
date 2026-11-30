@@ -42,7 +42,7 @@ export function useKept<G extends GameEntry>(
   onError: (error: unknown) => void,
 ): { files: KeptFiles; load(): Promise<Kept[]>; onKeep(written: Written): void } {
   const installed = game?.state === 'installed' ? game.id : undefined;
-  const folder = username && adapter.kept && installed ? savesFolder(username, adapter.module, installed) : undefined;
+  const folder = username && adapter.kept && installed ? savesFolder(username, adapter.module, game?.saves ?? installed) : undefined;
   const key = `${adapter.module}/${installed ?? ''}/${folder ?? ''}`;
   const [state, setState] = useState<{ key: string; files: Map<string, Uint8Array<ArrayBuffer>> }>();
   const errors = useRef(onError);
