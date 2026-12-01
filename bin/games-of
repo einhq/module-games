@@ -1,7 +1,8 @@
 #!ts
 /** games-of — one game module's games as its list command answers them, or the one game at a path, as its page reads them. */
 import type { CmdReturn, Command } from '@ein/client';
-import { inFolder, moduleGames, readModule } from '@games/catalog';
+import { moduleGames, readModule } from '@games/catalog';
+import { gameNodes } from '@games/nodes';
 
 const gamesOf = async (cmd: Command): CmdReturn => {
   const [name, path] = cmd.args.filter((arg) => !arg.startsWith('-'));
@@ -15,7 +16,7 @@ const gamesOf = async (cmd: Command): CmdReturn => {
     return 2;
   }
   // A path that is no game of the module's, a share link to something else say, has none.
-  const games = path !== undefined && !inFolder(module.folder, path) ? [] : await moduleGames(cmd, module, [], path);
+  const games = path !== undefined && (await gameNodes(cmd, name, path)).length === 0 ? [] : await moduleGames(cmd, module, [], path);
   if (cmd.json) await cmd.writeJSON(games.map((game) => game.raw));
   else for (const { entry } of games) await cmd.writeLn(`${entry.id}  ${entry.title}  ${entry.state}${entry.path ? `  ${entry.path}` : ''}`);
   return 0;
@@ -25,15 +26,15 @@ gamesOf.spec = {
   name: 'games-of',
   effect: 'read' as const,
   description:
-    "List one game module's games as its list command answers them, run as the caller, all it says of each kept: what its page plays them with. With a path, only the game there, as someone who opened a share link to it reads it, once the path is a game's in the module's folder",
+    "List one game module's games as its list command answers them, run as the caller, all it says of each kept: what its page plays them with. With a path, only the game there, as someone who opened a share link to it reads it, once the path is a game of the module's",
   args: [
     { name: 'module', type: 'string' as const, description: 'the game module, as games-list lists it' },
-    { name: 'path', type: 'path' as const, optional: true, description: "only the game at this path in the module's folder: its folder or its file" },
+    { name: 'path', type: 'path' as const, optional: true, description: 'only the game at this path, a game of the module in /archive/games' },
   ],
   flags: [],
-  examples: ['games-of rover', 'games-of rover /groups/users/rover/demo'],
+  examples: ['games-of rover', "games-of rover '/archive/games/Star Rover'"],
   returns:
-    "One entry per game, as the module's list command answers it: id, title, state, and whatever else the module says of it; with a path, the game there, or none when the path is no game's in the module's folder.",
+    "One entry per game, as the module's list command answers it: id, title, state, and whatever else the module says of it; with a path, the game there, or none when the path is no game of the module's.",
 };
 
 export default gamesOf;

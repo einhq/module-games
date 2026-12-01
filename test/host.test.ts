@@ -1,8 +1,8 @@
 /**
  * `GameServers` on an in-memory VFS with live socket nodes, as a module's service or games-relay
- * runs it: it makes each of the module's games' servers folders open to everyone and empty, in a
- * game that is a folder and in one that is a file, wherever its list command says the game is, and
- * says it runs the module's games; starts a game whose `server.json` says `starting`, makes its socket and
+ * runs it: it makes each of the module's games' servers folders open to everyone and empty, the
+ * game's folder in /var/lib/games/servers and the `.servers` softlink in the game that leads to it,
+ * and says it runs the module's games; starts a game whose `server.json` says `starting`, makes its socket and
  * seats whoever connects under their account's name (`visitor` for a share link's, `-2` for a second
  * of the same), at an address their name keeps; writes who plays into `server.json`; stops a game
  * asked to stop, ending every link; lists a game that did not start, or failed, with why; and no
@@ -11,7 +11,7 @@
 import { assert, assertEquals } from '@std/assert';
 import type { Access, SocketConnection } from '@ein/client';
 import { ADMIN_ACCESS, type NodeVFS } from '@ein/testing';
-import type { ServerInfo } from '@games/api';
+import { gamePath, type ServerInfo, SERVERS_ROOT } from '@games/api';
 import { GameServers, type HostedGame, relayEngine, type ServerEngine } from '@games/host';
 import { addressNumber, frame, MAX_DATAGRAM, RELAY_HEADER, RelayNetwork, unframe } from '@games/net';
 import { gameServers, moduleService, newId, readServer, serverPath, serverSocket, writeServer } from '@games/servers';
@@ -32,7 +32,7 @@ async function until(what: string, done: () => Promise<boolean>, forMs = 10_000)
 /** Host `module`'s game `demo` on `map` as Anna does with games-host: her own folder in the game's servers folder, and its server.json saying `starting`. */
 async function host(vfs: NodeVFS, module: string, map: string, maxPlayers = 3): Promise<ServerInfo> {
   const anna = fakeCommand(vfs, ANNA, 'games-host', 'anna');
-  const path = `/groups/users/${module}/demo`;
+  const path = gamePath('demo');
   const servers = gameServers(path);
   await until("the game's servers folder", () => exists(vfs, servers));
   const id = await newId(anna);
@@ -82,31 +82,23 @@ Deno.test({ name: 'GameServers runs relayed games over their socket nodes', sani
   const { vfs, dispose } = await householdVfs();
   const service = fakeCommand(vfs, ADMIN_ACCESS, 'games-relay');
   const demo = `${await gameModule(vfs, 'blocks')}/demo`;
-  await service.execute(`mkdir -p '${serverPath(gameServers(demo), 'left-from-before')}'`);
+  await service.execute(`mkdir -p '${SERVERS_ROOT}/demo/left-from-before'`);
   const stopped = Promise.withResolvers<void>();
   const running = new GameServers(service, () => Promise.resolve(['blocks']), relayEngine()).run(stopped.promise);
   try {
-    await t.step("the game's servers folder is emptied, and the service says it runs the module's games", async () => {
-      await until('the folder emptied', async () => !(await exists(vfs, serverPath(gameServers(demo), 'left-from-before'))));
+    await t.step("the game's servers folder is linked to from the game, emptied, and the service says it runs the module's games", async () => {
+      await until('the folder emptied', async () => !(await exists(vfs, `${SERVERS_ROOT}/demo/left-from-before`)));
+      assertEquals((await vfs.get(ADMIN_ACCESS, gameServers(demo), { follow: false })).props.softlink, `${SERVERS_ROOT}/demo`);
       await until("the module's folder in the services folder", () => exists(vfs, moduleService('blocks')));
     });
 
     await t.step('a game added since gets a servers folder open to everyone', async () => {
-      addGame(vfs, 'blocks', '/groups/users/blocks/added');
-      await service.execute(`mkdir -p '/groups/users/blocks/added'`);
-      await until('its servers folder', () => exists(vfs, gameServers('/groups/users/blocks/added')));
-      assertEquals((await vfs.get(ADMIN_ACCESS, gameServers('/groups/users/blocks/added'))).props.mode & 0o7777, 0o1777);
-    });
-
-    await t.step('a game that is a file, a folder down, gets one in it', async () => {
-      await service.execute(`mkdir -p '/groups/users/blocks/nes'`);
-      addGame(vfs, 'blocks', '/groups/users/blocks/nes/level.nes');
-      // A file in a household's folder is searchable as its folder is, which reaching its servers folder needs.
-      await vfs.ensure(ADMIN_ACCESS, 'file', '/groups/users/blocks/nes', 'level.nes', { props: { tier: 'db', mode: 0o775 } });
-      await until('its servers folder', () => exists(vfs, gameServers('/groups/users/blocks/nes/level.nes')));
-      assertEquals((await vfs.get(ADMIN_ACCESS, '/groups/users/blocks/nes/level.nes/.servers')).props.mode & 0o7777, 0o1777);
-      assert(await vfs.exists(ANNA, gameServers('/groups/users/blocks/nes/level.nes')));
-      assertEquals(await exists(vfs, gameServers('/groups/users/blocks/nes')), false);
+      await vfs.ensure(ADMIN_ACCESS, 'game', '/archive/games', 'added', { attrs: { module: 'blocks' }, props: { mode: 0o775 } });
+      addGame(vfs, 'blocks', gamePath('added'));
+      await until('its servers folder', () => exists(vfs, gameServers(gamePath('added'))));
+      assertEquals((await vfs.get(ADMIN_ACCESS, gameServers(gamePath('added')))).props.mode & 0o7777, 0o1777);
+      assertEquals((await vfs.get(ADMIN_ACCESS, `${SERVERS_ROOT}/added`)).props.mode & 0o7777, 0o1777);
+      assert(await vfs.exists(ANNA, gameServers(gamePath('added'))));
     });
 
     const info = await host(vfs, 'blocks', 'start');

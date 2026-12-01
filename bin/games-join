@@ -38,7 +38,7 @@ gamesJoin.spec = {
       description: "Look only at the game at this path, its folder or its file: all a share link's visitor to it reads, who may not look through the module's games",
     },
   ],
-  examples: ['games-join k3x9', 'games-join k3x9 --game /groups/users/arcade/demo'],
+  examples: ['games-join k3x9', "games-join k3x9 --game '/archive/games/Star Rover'"],
   returns: "The hosted game's id, its module, the game's id, title and family, its map, the path of its socket, and the address the game connects to.",
 };
 

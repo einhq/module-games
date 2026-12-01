@@ -1,0 +1,87 @@
+#!ts
+/**
+ * search-game — find games by their title, or by their genre, makers, platform or description.
+ *
+ * Discovered by `search` like every other `search-*` on PATH. Its rows are in the `name` channel (the
+ * title, the node's `name`) and the `description` channel (the rest of what is known of a game). The
+ * games are left out of the library's views (`/archive/games` is unlisted), but found here: it
+ * answers `--kinds` with `unlisted`, so `search` keeps its hits there.
+ */
+import type { CmdReturn, Command, NodeAttrs } from '@ein/client';
+import type { SearchProviderHit, SearchProviderResponse } from '@ein/api';
+import { GAME_TYPE, type GameAttrs, GAMES_ROOT } from '@games/api';
+
+/** What else a game is found by than its title, in the `description` channel. */
+const DESCRIBED = ['genre', 'developer', 'publisher', 'platform', 'description'] as const;
+
+/** How well `value` holds `query`: the whole of it, its start, or somewhere in it. */
+const scoreOf = (query: string, value: unknown): number => {
+  const folded = typeof value === 'string' ? value.toLowerCase() : '';
+  if (!folded.includes(query)) return 0;
+  return folded === query ? 1 : folded.startsWith(query) ? 0.9 : 0.7;
+};
+
+const searchGame = async (cmd: Command): CmdReturn => {
+  if (cmd.args.includes('--kinds')) {
+    await cmd.writeLn(JSON.stringify({ kinds: [GAME_TYPE], unlisted: true }));
+    return 0;
+  }
+
+  const queryParts: string[] = [];
+  let limit = 10;
+  for (let i = 0; i < cmd.args.length; i++) {
+    if (cmd.args[i] === '-l' || cmd.args[i] === '--limit') limit = parseInt(cmd.args[++i] || '10', 10);
+    else queryParts.push(cmd.args[i]);
+  }
+  const query = queryParts.join(' ').trim().toLowerCase();
+  if (!query) {
+    await cmd.writeError('search-game: missing search query\n');
+    return 1;
+  }
+
+  const ask = (ref: string) =>
+    cmd.sys.vfs.query(cmd.access, { types: [GAME_TYPE], within: GAMES_ROOT, where: [{ ref, op: 'contains', value: query }], limit: limit + 1 }).catch(() => []);
+  const [byName, ...described] = await Promise.all([ask('name'), ...DESCRIBED.map(ask)]);
+  const attrsOf = (row: { node: { attrs: unknown } }) => row.node.attrs as GameAttrs & NodeAttrs;
+  const hitOf = (row: (typeof byName)[number], channel: 'name' | 'description', score: number): SearchProviderHit => ({
+    path: row.absPath,
+    type: GAME_TYPE,
+    name: attrsOf(row).name ?? row.absPath.split('/').pop()!,
+    ...(attrsOf(row).description ? { description: attrsOf(row).description } : {}),
+    channel,
+    score,
+  });
+
+  const named = byName.map((row) => hitOf(row, 'name', scoreOf(query, attrsOf(row).name)));
+  // A game one of its other attributes names, by the best of them.
+  const others = new Map<string, SearchProviderHit>();
+  described.forEach((rows, at) => {
+    for (const row of rows) {
+      const hit = hitOf(row, 'description', scoreOf(query, attrsOf(row)[DESCRIBED[at]]));
+      if ((others.get(hit.path)?.score ?? -1) < hit.score) others.set(hit.path, hit);
+    }
+  });
+  const best = (hits: SearchProviderHit[]) => hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit);
+  const results = [...best(named), ...best([...others.values()])];
+  const truncated = named.length > limit || others.size > limit;
+
+  if (cmd.json) await cmd.writeJSON({ results, ...(truncated ? { truncated } : {}) } satisfies SearchProviderResponse);
+  else if (results.length === 0) await cmd.writeLn('No matches found.');
+  else for (const hit of results) await cmd.writeLn(`${(hit.score * 100).toFixed(1)}% ${hit.channel.padEnd(11)} ${hit.path}`);
+  return 0;
+};
+
+searchGame.spec = {
+  name: 'search-game',
+  effect: 'read' as const,
+  description: 'Search the games in /archive/games by their title, or by their genre, developer, publisher, platform or description',
+  args: [{ name: 'query', type: 'string' as const, description: 'Search query text' }],
+  flags: [
+    { name: 'kinds', type: 'bool' as const, description: 'print the content kinds this provider can return, and exit' },
+    { name: 'l', type: 'number' as const, description: 'Max results per channel (default 10)' },
+  ],
+  examples: ["search-game 'star rover'", 'search-game platform'],
+  returns: 'matching games, one row per channel that found them (name, description), best first within each.',
+};
+
+export default searchGame;

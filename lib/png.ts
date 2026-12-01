@@ -1,6 +1,6 @@
 /**
  * Pictures as PNG files, for a game module that decodes a game's picture out of the game's own
- * files and gives it as its `cover`. Pixels go in as RGBA, a row after another; nothing but web
+ * files and keeps it as its `cover` (`@games/cover`). Pixels go in as RGBA, a row after another; nothing but web
  * standards is used, so it runs in a command and in a browser alike.
  */
 
@@ -66,13 +66,4 @@ export async function encodePng(width: number, height: number, rgba: Uint8Array)
     at += part.length;
   }
   return png;
-}
-
-/** The picture as `encodePng` makes it, as a `data:` URL: what a `GameEntry.cover` may be. */
-export async function pngDataUrl(width: number, height: number, rgba: Uint8Array): Promise<string> {
-  const png = await encodePng(width, height, rgba);
-  let text = '';
-  // In pieces: a spread of a whole picture's bytes would pass more arguments than a call takes.
-  for (let at = 0; at < png.length; at += 0x8000) text += String.fromCharCode(...png.subarray(at, at + 0x8000));
-  return `data:image/png;base64,${btoa(text)}`;
 }

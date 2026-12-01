@@ -6,7 +6,6 @@
 
 import { type Command, shq } from '@ein/client';
 import type { CatalogGame, DropRule, GameEntry, GameModule, GamesCatalog, MultiplayerSpec, Offer } from './api.ts';
-import { shelvesOf } from './shelves.ts';
 
 /** Where the game modules' drop-ins are, a folder each. */
 const DROP_INS = '/etc/games.d';
@@ -30,7 +29,7 @@ const choices = (list: { value: string; label: string }[]) => list.map(({ value,
 const isSubfolder = (value: unknown): value is string =>
   isText(value) && !value.startsWith('/') && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 
-const PLACES: readonly DropRule['place'][] = ['module', 'own-folder', 'game'];
+const PLACES: readonly DropRule['place'][] = ['new', 'each', 'game'];
 
 /** The rule `raw`, the `index`th of a drop-in's `drops`, or what is wrong with it. */
 const readRule = (raw: unknown, index: number): DropRule | string => {
@@ -126,7 +125,7 @@ const readMultiplayer = (raw: unknown): MultiplayerSpec | string => {
  */
 export function readDropIn(module: string, json: unknown): GameModule | string {
   if (!isRecord(json)) return 'games.json is not an object';
-  const { title, icon, route, list, fetch, folder, drops, multiplayer, offers, shelf } = json;
+  const { title, icon, route, list, fetch, drops, multiplayer, offers } = json;
   if (!isText(title)) return 'title is missing';
   if (icon !== undefined && !isText(icon)) return 'icon is a name or a path';
   if (!isText(route) || !route.startsWith('/') || route.includes('?') || route.includes('#') || (route.length > 1 && route.endsWith('/'))) {
@@ -134,14 +133,9 @@ export function readDropIn(module: string, json: unknown): GameModule | string {
   }
   if (!isText(list)) return 'list is the command that lists its games';
   if (fetch !== undefined && !isText(fetch)) return 'fetch is the command that fetches a game';
-  if (!isText(folder) || !folder.startsWith('/') || folder.split('/').slice(1).some((part) => part === '' || part === '.' || part === '..')) {
-    return 'folder is an absolute path';
-  }
-  const found: GameModule = { name: module, title, route, list, folder };
+  const found: GameModule = { name: module, title, route, list };
   if (icon !== undefined) found.icon = icon;
   if (fetch !== undefined) found.fetch = fetch;
-  if (shelf !== undefined && typeof shelf !== 'boolean') return 'shelf is true or false';
-  if (shelf) found.shelf = true;
   if (drops !== undefined) {
     if (!Array.isArray(drops)) return 'drops is a list of rules';
     const rules: DropRule[] = [];
@@ -177,25 +171,29 @@ const isInside = (path: unknown): path is string => isText(path) && !path.starts
 /** An offer of a drop-in's, or what is wrong with it. */
 function readOffer(raw: unknown): Offer | string {
   if (!isRecord(raw)) return 'an offer is not an object';
-  const { id, title, about, download, family, url, sha256, keep, public: open } = raw;
-  if (!isText(id) || id.includes('/')) return 'an offer has no id';
+  const { id, title, about, download, family, genre, url, sha256, keep, data, public: open } = raw;
+  if (!isText(id) || id.includes('/') || id.startsWith('.')) return 'an offer has no id, a name a game can take';
   if (!isText(title) || !isText(about)) return `offers: ${id} has no title or about`;
   if (!isCount(download)) return `offers: ${id}'s download is its bytes`;
   if (family !== undefined && !isText(family)) return `offers: ${id}'s family is a name`;
+  if (genre !== undefined && !isText(genre)) return `offers: ${id}'s genre is a name`;
   if ((url === undefined) !== (sha256 === undefined)) return `offers: ${id} has both a url and its sha256, or neither`;
   if (url !== undefined && (!isText(url) || !/^https:\/\//.test(url))) return `offers: ${id}'s url is an https address`;
   if (sha256 !== undefined && (!isText(sha256) || !/^[0-9a-f]{64}$/.test(sha256))) return `offers: ${id}'s sha256 is 64 hexadecimal digits`;
   if (!Array.isArray(keep) || keep.length === 0) return `offers: ${id} keeps something`;
   const kept: Offer['keep'] = [];
   for (const each of keep) {
-    if (!isRecord(each) || !isInside(each.to) || (each.from !== undefined && !isInside(each.from))) return `offers: ${id} keeps paths in the module's folder and its zip`;
+    if (!isRecord(each) || !isInside(each.to) || (each.from !== undefined && !isInside(each.from))) return `offers: ${id} keeps paths in its game and its zip`;
     kept.push(each.from === undefined ? { to: each.to } : { from: each.from, to: each.to });
   }
   if (kept.filter((each) => each.from === undefined).length > (kept.length === 1 ? 1 : 0)) return `offers: ${id} keeps the release whole, or files of its zip`;
   if (open !== undefined && typeof open !== 'boolean') return `offers: ${id}'s public is true or false`;
+  if (data !== undefined && typeof data !== 'boolean') return `offers: ${id}'s data is true or false`;
   const offer: Offer = { id, title, about, download, keep: kept };
   if (family !== undefined) offer.family = family;
+  if (genre !== undefined) offer.genre = genre;
   if (open) offer.public = true;
+  if (data) offer.data = true;
   if (url !== undefined && sha256 !== undefined) Object.assign(offer, { url, sha256 });
   return offer;
 }
@@ -257,10 +255,10 @@ export function readEntry(raw: unknown): GameEntry | string {
   if (!isText(title)) return `${id}: title is missing`;
   if (state !== 'installed' && state !== 'offered') return `${id}: state is installed or offered`;
   const entry: GameEntry = { id, title, state };
-  for (const key of ['detail', 'description', 'about', 'cover', 'coverPath', 'path', 'family'] as const) {
+  for (const key of ['detail', 'description', 'genre', 'about', 'cover', 'coverPath', 'path', 'family', 'developer', 'publisher', 'platform', 'needs'] as const) {
     if (isText(raw[key])) entry[key] = raw[key];
   }
-  for (const key of ['download', 'size'] as const) {
+  for (const key of ['download', 'size', 'year', 'players'] as const) {
     if (isCount(raw[key])) entry[key] = raw[key];
   }
   if (isTexts(raw.maps)) entry.maps = raw.maps;
@@ -270,13 +268,6 @@ export function readEntry(raw: unknown): GameEntry | string {
   if (typeof raw.limits === 'boolean') entry.limits = raw.limits;
   return entry;
 }
-
-/**
- * Whether `path` is a game's path in `folder`, as a share link to a game is: below it, each part
- * neither empty nor hidden, `..` and `.` among them.
- */
-export const inFolder = (folder: string, path: string): boolean =>
-  path.startsWith(`${folder}/`) && path.slice(folder.length + 1).split('/').every((part) => part !== '' && !part.startsWith('.'));
 
 /**
  * The games of `module`, as its list command answers them run as the caller in JSON mode, each as
@@ -316,7 +307,7 @@ export async function listGames(cmd: Command, module: GameModule, problems: stri
 }
 
 /** `games` in the order of the Games page: installed first, then by their module's title, then by their own. */
-export function byShelf(games: CatalogGame[], modules: GameModule[]): CatalogGame[] {
+export function inCatalogOrder(games: CatalogGame[], modules: GameModule[]): CatalogGame[] {
   const titleOf = new Map(modules.map((module) => [module.name, module.title]));
   return [...games].sort((a, b) =>
     Number(a.state !== 'installed') - Number(b.state !== 'installed') ||
@@ -347,33 +338,27 @@ async function addedOf(cmd: Command, games: CatalogGame[]): Promise<Map<string, 
 /**
  * Every game module, every game each lists, and what could not be read: a drop-in that is wrong,
  * a list command that failed, an entry that is not a game. A module whose list fails lists no games.
- * An installed game at a path has when it was added, and one of a module with `shelf` the shelves
- * it is on (`shelvesOf`).
+ * An installed game at a path has when it was added.
  */
 export async function readCatalog(cmd: Command): Promise<GamesCatalog> {
   const { modules, problems } = await readModules(cmd);
-  const [listed, shelves] = await Promise.all([
-    Promise.all(modules.map(async (module) => {
-      const found: string[] = [];
-      try {
-        const games = await listGames(cmd, module, found);
-        return { games: games.map((game): CatalogGame => ({ ...game, module: module.name })), found };
-      } catch (error) {
-        return { games: [], found: [...found, `${module.name}: ${error instanceof Error ? error.message : String(error)}`] };
-      }
-    })),
-    shelvesOf(cmd, modules),
-  ]);
+  const listed = await Promise.all(modules.map(async (module) => {
+    const found: string[] = [];
+    try {
+      const games = await listGames(cmd, module, found);
+      return { games: games.map((game): CatalogGame => ({ ...game, module: module.name })), found };
+    } catch (error) {
+      return { games: [], found: [...found, `${module.name}: ${error instanceof Error ? error.message : String(error)}`] };
+    }
+  }));
   const games = listed.flatMap((each) => each.games);
   const added = await addedOf(cmd, games);
-  const shelved = new Set(modules.filter((module) => module.shelf).map((module) => module.name));
   return {
     modules,
-    games: byShelf(
+    games: inCatalogOrder(
       games.map((game) => {
         const at = game.path && added.get(game.path);
-        const on = shelved.has(game.module) && game.state === 'installed' && game.path ? shelves.get(game.path) : undefined;
-        return { ...game, ...(at ? { added: at } : {}), ...(on ? { shelves: on } : {}) };
+        return { ...game, ...(at ? { added: at } : {}) };
       }),
       modules,
     ),

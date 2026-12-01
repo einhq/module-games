@@ -1,0 +1,75 @@
+#!ts
+/** games-added — sort the games an upload added into new ones and copies of games already here, and remove the copies. */
+import type { CmdReturn, Command } from '@ein/client';
+import type { AddedGames, GameAttrs, GameModule } from '@games/api';
+import { listGames, readModules } from '@games/catalog';
+import { fingerprintOf } from '@games/copies';
+import { describeGames } from '@games/describe';
+import { GAME_TYPE, gameName, GAMES_ROOT } from '@games/api';
+
+const gamesAdded = async (cmd: Command): CmdReturn => {
+  const fail = async (message: string, code = 1) => {
+    await cmd.writeError(`games-added: ${message}\n`);
+    return code;
+  };
+  const paths = [...new Set(cmd.args.filter((arg) => !arg.startsWith('-')))];
+  if (paths.length === 0) return await fail('give the games the upload added, where they are: games-added <path>...', 2);
+  const { modules } = await readModules(cmd);
+  // Every path is checked before anything is removed, so a mistyped one changes nothing.
+  const byModule = new Map<GameModule, string[]>();
+  for (const path of paths) {
+    const node = gameName(path) ? await cmd.sys.vfs.get<GameAttrs>(cmd.access, path).catch(() => undefined) : undefined;
+    const module = node?.type === GAME_TYPE ? modules.find((each) => each.name === node.attrs.module) : undefined;
+    if (!module) return await fail(`${path} is no game of a game module's`, 2);
+    byModule.set(module, [...byModule.get(module) ?? [], path]);
+  }
+
+  const answer: AddedGames = { added: [], copies: [] };
+  try {
+    for (const [module, added] of byModule) {
+      // The module's games already here, by what they are; a game added joins them, so a second copy in one upload is a copy of the first.
+      const here = new Map<string, string>();
+      for (const game of await listGames(cmd, module)) {
+        if (game.state !== 'installed' || !game.path || added.includes(game.path)) continue;
+        const fingerprint = await fingerprintOf(cmd, game.path);
+        if (fingerprint && !here.has(fingerprint)) here.set(fingerprint, game.path);
+      }
+      for (const path of added) {
+        const fingerprint = await fingerprintOf(cmd, path);
+        const game = fingerprint ? here.get(fingerprint) : undefined;
+        if (!game) {
+          if (fingerprint) here.set(fingerprint, path);
+          answer.added.push(path);
+          continue;
+        }
+        await cmd.sys.vfs.unlink(cmd.access, path, GAMES_ROOT, { recursive: true });
+        answer.copies.push({ path, game });
+      }
+    }
+  } catch (error) {
+    return await fail(error instanceof Error ? error.message : String(error));
+  }
+  // What is known of each new game goes on its node, for search to find it by.
+  await describeGames(cmd, answer.added);
+  if (cmd.json) await cmd.writeJSON(answer satisfies AddedGames);
+  else {
+    for (const path of answer.added) await cmd.writeLn(`New: ${path}`);
+    for (const copy of answer.copies) await cmd.writeLn(`Removed ${copy.path}, a copy of ${copy.game}`);
+  }
+  return 0;
+};
+
+gamesAdded.spec = {
+  name: 'games-added',
+  effect: 'write' as const,
+  description:
+    "Sort the games an upload added into new ones and copies of a game of their module already here, and remove the copies: a game of one file is the same as another whose file's SHA-256 is its, one of more files as another holding the same files. What the module says of each new game is kept on its node (games-describe). The Games page runs it as an upload lands, and says which games were here already",
+  args: [
+    { name: 'path', type: 'path' as const, variadic: true, description: 'the games the upload added, where they are, as games-list lists them' },
+  ],
+  flags: [],
+  examples: ["games-added '/archive/games/Star Rover (2)'"],
+  returns: 'The games that are new, by their paths, and the copies removed, each with the path it had and the path of the game already here it copied.',
+};
+
+export default gamesAdded;

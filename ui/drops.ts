@@ -1,8 +1,8 @@
 /**
  * Where files dropped on the Games page go: each thing dropped, a file or a folder, is tried
  * against the rules of every game module's drop-in (`DropRule`), and each rule that holds is a
- * place it can go, into the module's folder or into one of its installed games. Pure: the page
- * reads the files and uploads them.
+ * place it can go, a new game of the module or one of its installed games. Pure: the page reads the
+ * files, makes the new games and uploads into them.
  */
 
 import type { CatalogGame, DropRule, GameModule } from '../lib/api.ts';
@@ -22,7 +22,7 @@ export type DropGroup<F extends DroppedFile> = { name: string; kind: 'file' | 'f
 /** A place where a thing dropped can go by one of a module's rules, and for `place: 'game'` the games it can go into. */
 type Placement = { module: GameModule; rule: DropRule; games: CatalogGame[] };
 
-/** One place a thing dropped goes: by a module's rule, into its folder, or into one game. */
+/** One place a thing dropped goes: by a module's rule, a new game of it (or one for each file, `each`), or one game. */
 export type Choice = { module: GameModule; rule: DropRule; game?: CatalogGame };
 
 /**
@@ -111,11 +111,11 @@ export function placementsOf(dropped: Dropped, modules: readonly GameModule[], g
 }
 
 /**
- * Where a thing no rule holds for can go: into any module's folder, as it was dropped, and into any
- * installed game with a path.
+ * Where a thing no rule holds for can go: a new game of any module, and into any installed game
+ * with a path.
  */
 export function anyPlacement(modules: readonly GameModule[], games: readonly CatalogGame[]): Placement[] {
-  const placements: Placement[] = modules.map((module) => ({ module, rule: { place: 'module', label: `a file of ${module.title}` }, games: [] }));
+  const placements: Placement[] = modules.map((module) => ({ module, rule: { place: 'new', label: `a game of ${module.title}` }, games: [] }));
   for (const module of modules) {
     const rule: DropRule = { place: 'game', label: `a file of a game of ${module.title}` };
     const into = gamesFor(module, rule, games);
@@ -124,40 +124,49 @@ export function anyPlacement(modules: readonly GameModule[], games: readonly Cat
   return placements;
 }
 
-/** The directory a thing dropped is uploaded into by `choice`; a folder keeps its name under it. */
-export function targetDir(choice: Choice, dropped: { name: string; kind: 'file' | 'folder' }): string {
-  const { module, rule, game } = choice;
-  if (rule.place === 'game') {
-    if (!game?.path) throw new Error(`${dropped.name} goes into a game, and none was chosen`);
-    return rule.into ? `${game.path}/${rule.into}` : game.path;
-  }
-  // A folder already is a folder of its own.
-  if (rule.place === 'own-folder' && dropped.kind === 'file') {
-    const dot = dropped.name.lastIndexOf('.');
-    return `${module.folder}/${dot > 0 ? dropped.name.slice(0, dot) : dropped.name}`;
-  }
-  return module.folder;
+/**
+ * The directory a thing dropped is uploaded into by `choice`, for one going into a game (a map into
+ * its `maps`, say); undefined for one that makes a new game, whose directory is the game made as it
+ * is uploaded.
+ */
+export function targetDir(choice: Choice, dropped: { name: string; kind: 'file' | 'folder' }): string | undefined {
+  const { rule, game } = choice;
+  if (rule.place !== 'game') return undefined;
+  if (!game?.path) throw new Error(`${dropped.name} goes into a game, and none was chosen`);
+  return rule.into ? `${game.path}/${rule.into}` : game.path;
+}
+
+/**
+ * The files of a folder dropped by an `each` rule of `module` that are games of their own: those at
+ * its top whose names one of the module's `new` rules for a file takes. Its other files, a
+ * scraper's list or pictures, are no games.
+ */
+export function eachFile<F extends DroppedFile>(module: GameModule, group: DropGroup<F>): F[] {
+  const names = (module.drops ?? []).filter((rule) => rule.place === 'new' && rule.name !== undefined && rule.contains === undefined).map((rule) =>
+    new RegExp(rule.name!, 'i')
+  );
+  return group.files.filter((file) => partsOf(file).length === 2 && names.some((name) => name.test(partsOf(file)[1])));
 }
 
 /**
  * Each place a thing dropped can go by `placements`, one for each game of a `game` placement, and
- * one only for each directory, the first that goes there.
+ * one only for each directory and each module's new games, the first that goes there.
  */
 export function choicesOf(placements: readonly Placement[], dropped: { name: string; kind: 'file' | 'folder' }): Choice[] {
   const choices: Choice[] = [];
-  const dirs = new Set<string>();
+  const places = new Set<string>();
   for (const { module, rule, games } of placements) {
     for (const choice of rule.place === 'game' ? games.map((game) => ({ module, rule, game })) : [{ module, rule }]) {
-      const dir = targetDir(choice, dropped);
-      if (dirs.has(dir)) continue;
-      dirs.add(dir);
+      const place = targetDir(choice, dropped) ?? `${rule.place}:${module.name}`;
+      if (places.has(place)) continue;
+      places.add(place);
       choices.push(choice);
     }
   }
   return choices;
 }
 
-/** Where a choice puts a thing, as the chooser and the notice say it: `Game One › maps`, or the module's title for its folder. */
+/** Where a choice puts a thing, as the chooser and the notice say it: `Game One › maps`, or the module's title for a new game of it. */
 export function choiceText(choice: Choice): string {
   const { module, rule, game } = choice;
   if (game) return rule.into ? `${game.title} › ${rule.into}` : game.title;

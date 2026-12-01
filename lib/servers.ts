@@ -1,36 +1,34 @@
 /**
  * Where hosted games are, and reading and writing them. A game hosted is a folder in its game's
  * servers folder (`gameServers`), `<servers>/<id>`, with its `server.json` (`ServerInfo`) and the
- * socket node its players connect to (`socket`). Every game has its servers folder in it,
- * `<game>/.servers`, a game that is a file as one that is a folder (a file in EiN's tree has
- * children too): whatever shares the game, a share link to it too, shares the games hosted of it.
- * A module's games are those its list command answers, wherever in its folder they are. Ids are
- * unique across the modules, so a game is found by its id alone. A module whose service runs its
- * games has a folder of its own in `SERVICES` for as long as the service runs.
+ * socket node its players connect to (`socket`). Every game reaches its servers folder from inside
+ * it, `<game>/.servers`, a softlink the service makes to the game's folder in `SERVERS_ROOT`, so the
+ * hosted games are kept apart from the game in the archive and still shared with it: a share link to
+ * the game reaches their sockets through the link. A module's games are those its list command
+ * answers. Ids are unique across the modules, so a game is found by its id alone. A module whose
+ * service runs its games has a folder of its own in `SERVICES` for as long as the service runs.
  */
 import type { Command } from '@ein/client';
 import type { GameModule, Seat, ServerInfo } from './api.ts';
 import { listGames, readModules } from './catalog.ts';
 import { SERVER_ADDRESS, serverPath, serverSocket } from './net.ts';
+import { GAMES_DATA } from './api.ts';
 
 export { serverPath, serverSocket };
 
-/** The games module's folder in the household's shared home. */
-const GAMES_FOLDER = '/groups/users/games';
-
 /** Where each module whose games a service runs now has a folder, while the service runs. */
-export const SERVICES = `${GAMES_FOLDER}/services`;
+export const SERVICES = `${GAMES_DATA}/services`;
 
 /** A module's folder in `SERVICES`, which is there while the service that runs its games is. */
 export const moduleService = (module: string): string => `${SERVICES}/${module}`;
 
-/** The name of a game's servers folder: hidden, so a module that reads its folders passes over it. */
+/** The name of a game's servers folder in it: hidden, so a module that reads its game passes over it. */
 export const SERVERS_FOLDER = '.servers';
 
 /** A game of a module: where it is, and its servers folder. */
 export type GamePlace = { path: string; servers: string };
 
-/** The servers folder of the game at `game`, its folder or its file: in it. */
+/** The servers folder of the game at `game`, as it is reached from inside the game. */
 export const gameServers = (game: string): string => `${game}/${SERVERS_FOLDER}`;
 
 /** A hosted game's `server.json`. */

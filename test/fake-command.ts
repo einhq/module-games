@@ -6,6 +6,7 @@
  */
 import type { Access, Command } from '@ein/client';
 import { ADMIN_ACCESS, createTestVfs, type NodeVFS } from '@ein/testing';
+import { GAME_TYPE, gamePath, GAMES_ROOT } from '@games/api';
 
 export type FakeCommand = Command & { lines: string[] };
 
@@ -68,26 +69,25 @@ export async function householdVfs(): Promise<{ vfs: NodeVFS; dispose(): Promise
 }
 
 /**
- * A game module `module` on `vfs`: its drop-in in `/etc/games.d`, which says its games are in
- * `/groups/users/<module>`, and a folder there for each of `games`, which its list command answers.
- * Answers where its games are.
+ * A game module `module` on `vfs`: its drop-in in `/etc/games.d`, and a game of it in
+ * `/archive/games` for each of `games`, which its list command answers. Answers where the games are.
  */
 export async function gameModule(vfs: NodeVFS, module: string, games = ['demo']): Promise<string> {
   const admin = fakeCommand(vfs);
-  const folder = `/groups/users/${module}`;
   await admin.execute(`mkdir -p '/etc/games.d/${module}'`);
   await vfs.ensure(ADMIN_ACCESS, 'file', `/etc/games.d/${module}`, 'games.json', { props: { tier: 'db', mode: 0o644 } });
   const handle = await vfs.open(ADMIN_ACCESS, `/etc/games.d/${module}/games.json`, { mode: 'w' });
   try {
-    await handle.write(new TextEncoder().encode(JSON.stringify({ title: module, route: `/games/${module}`, list: `${module}-games`, folder })));
+    await handle.write(new TextEncoder().encode(JSON.stringify({ title: module, route: `/games/${module}`, list: `${module}-games` })));
   } finally {
     await handle.close();
   }
+  await admin.execute(`mkdir -p '${GAMES_ROOT}'`);
   for (const game of games) {
-    await admin.execute(`mkdir -p '${folder}/${game}'`);
-    addGame(vfs, module, `${folder}/${game}`);
+    await vfs.ensure(ADMIN_ACCESS, GAME_TYPE, GAMES_ROOT, game, { attrs: { module }, props: { mode: 0o775 } });
+    addGame(vfs, module, gamePath(game));
   }
-  return folder;
+  return GAMES_ROOT;
 }
 
 /** `module`'s list command answers the game at `path` too, from now on. */

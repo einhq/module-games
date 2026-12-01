@@ -1,20 +1,33 @@
 /**
  * Files dropped on the Games page: grouped by what was dropped, tried against every module's rules
- * (name, a file at a folder's top, magic bytes, all that a rule gives), placed into a module's
- * folder or an installed game of the rule's families, and asked about when nothing recognises them.
+ * (name, a file at a folder's top, magic bytes, all that a rule gives), placed as a new game of a
+ * module, each of a folder's games one, or into an installed game of the rule's families, and asked
+ * about when nothing recognises them; a new game named after what was dropped.
  */
 import { assertEquals, assertThrows } from '@std/assert';
-import type { CatalogGame, GameModule } from '@games/api';
-import { anyPlacement, choicesOf, choiceText, type Dropped, groupDropped, magicLength, placementsOf, recognised, ruleMatches, targetDir, topFiles } from '../ui/drops.ts';
+import { type CatalogGame, type GameModule, gameNameOf } from '@games/api';
+import {
+  anyPlacement,
+  choicesOf,
+  choiceText,
+  type Dropped,
+  eachFile,
+  groupDropped,
+  magicLength,
+  placementsOf,
+  recognised,
+  ruleMatches,
+  targetDir,
+  topFiles,
+} from '../ui/drops.ts';
 
 const blocks: GameModule = {
   name: 'blocks',
   title: 'Blocks',
   route: '/blocks',
   list: 'blocks-list',
-  folder: '/games/blocks',
   drops: [
-    { place: 'module', label: 'a game', contains: 'DATA0.PAK' },
+    { place: 'new', label: 'a game', contains: 'DATA0.PAK' },
     { place: 'game', label: 'a map', name: '\\.map$', magic: [{ at: 0, text: 'MAP1' }, { at: 0, hex: '4d415032' }], into: 'maps', families: ['blocks2'] },
   ],
 };
@@ -23,8 +36,11 @@ const tiles: GameModule = {
   title: 'Tiles',
   route: '/tiles',
   list: 'tiles-list',
-  folder: '/games/tiles',
-  drops: [{ place: 'own-folder', label: 'a game', name: '\\.tile$' }, { place: 'game', label: 'a level', name: '\\.map$' }],
+  drops: [
+    { place: 'new', label: 'a game', name: '\\.tile$' },
+    { place: 'each', label: "a box's games", name: '^box$' },
+    { place: 'game', label: 'a level', name: '\\.map$' },
+  ],
 };
 const modules = [blocks, tiles];
 
@@ -33,7 +49,7 @@ const game = (module: string, id: string, extra: Partial<CatalogGame> = {}): Cat
   title: `Game ${id}`,
   state: 'installed',
   module,
-  path: `/games/${module}/${id}`,
+  path: `/archive/games/${id}`,
   ...extra,
 });
 const games = [
@@ -66,7 +82,7 @@ Deno.test('a drop is grouped by what was dropped: lone files, and folders with t
 
 Deno.test('magic is read as far as the furthest reaches', () => {
   assertEquals(magicLength(modules), 4);
-  assertEquals(magicLength([{ ...blocks, drops: [{ place: 'module', label: 'x', magic: [{ at: 10, hex: '0102' }] }] }]), 12);
+  assertEquals(magicLength([{ ...blocks, drops: [{ place: 'new', label: 'x', magic: [{ at: 10, hex: '0102' }] }] }]), 12);
   assertEquals(magicLength([tiles]), 0);
 });
 
@@ -90,7 +106,7 @@ Deno.test("a map goes into the installed games of the rule's families that have 
     'sky',
   ]]]);
   const choices = choicesOf(placements, { name: 'e1.map', kind: 'file' });
-  assertEquals(choices.map((choice) => targetDir(choice, { name: 'e1.map', kind: 'file' })), ['/games/blocks/two/maps', '/games/tiles/sky']);
+  assertEquals(choices.map((choice) => targetDir(choice, { name: 'e1.map', kind: 'file' })), ['/archive/games/two/maps', '/archive/games/sky']);
   assertEquals(choices.map(choiceText), ['Game two › maps', 'Game sky']);
   assertEquals(choices.every(recognised), true);
 });
@@ -105,27 +121,53 @@ Deno.test('a game rule with no game to go into is no place to go', () => {
   assertEquals(placementsOf(file('e1.map', ascii('MAP1')), [blocks], games.filter((each) => each.id !== 'two')), []);
 });
 
-Deno.test('a folder goes into the module folder as it was dropped; a lone game file into a folder of its own', () => {
+Deno.test('a game dropped is a new game of its module, which has no directory until it is made', () => {
   const pack = { name: 'pack', kind: 'folder' as const };
   const [choice] = choicesOf(placementsOf({ ...pack, files: ['data0.pak'] }, modules, games), pack);
-  assertEquals(targetDir(choice, pack), '/games/blocks');
+  assertEquals([choice.module.name, choice.rule.place, targetDir(choice, pack)], ['blocks', 'new', undefined]);
+  assertEquals(choiceText(choice), 'Blocks');
   const lone = { name: 'castle.v2.tile', kind: 'file' as const };
   const [own] = choicesOf(placementsOf(lone, modules, games), lone);
-  assertEquals(targetDir(own, lone), '/games/tiles/castle.v2');
-  assertEquals(targetDir(own, { name: '.tile', kind: 'file' }), '/games/tiles/.tile');
-  assertEquals(targetDir(own, { name: 'castle', kind: 'folder' }), '/games/tiles', 'a folder is a folder of its own already');
+  assertEquals([own.module.name, own.rule.place], ['tiles', 'new']);
 });
 
-Deno.test('what nothing recognises may go into any module folder or any installed game with a path', () => {
+Deno.test('a new game is named after what was dropped: a file without its extension, a folder as it is', () => {
+  assertEquals(gameNameOf('castle.v2.tile', 'file'), 'castle.v2');
+  assertEquals(gameNameOf('Super Rover (E) [!].smc', 'file'), 'Super Rover (E) [!]');
+  assertEquals(gameNameOf('ID1', 'folder'), 'ID1');
+  assertEquals(gameNameOf('.hidden', 'folder'), 'hidden');
+  assertEquals(gameNameOf('.tile', 'file'), 'game');
+});
+
+Deno.test("a folder of games an each rule takes is the files at its top the module's new rules take", () => {
+  const files = [
+    { name: 'one.tile', relativePath: '/box/one.tile' },
+    { name: 'two.TILE', relativePath: '/box/two.TILE' },
+    { name: 'list.xml', relativePath: '/box/list.xml' },
+    { name: 'deep.tile', relativePath: '/box/art/deep.tile' },
+  ];
+  const [group] = groupDropped(files);
+  const [choice] = choicesOf(placementsOf({ name: 'box', kind: 'folder', files: topFiles(group) }, modules, games), group);
+  assertEquals(choice.rule.place, 'each');
+  assertEquals(eachFile(tiles, group).map((file) => file.name), ['one.tile', 'two.TILE']);
+});
+
+Deno.test('what nothing recognises may be a new game of any module or go into any installed game with a path', () => {
   const thing = { name: 'notes.txt', kind: 'file' as const };
   assertEquals(placementsOf({ ...thing }, modules, games), []);
   const choices = choicesOf(anyPlacement(modules, games), thing);
-  assertEquals(choices.map((choice) => targetDir(choice, thing)), ['/games/blocks', '/games/tiles', '/games/blocks/one', '/games/blocks/two', '/games/tiles/sky']);
+  assertEquals(choices.map((choice) => targetDir(choice, thing) ?? `new ${choice.module.name}`), [
+    'new blocks',
+    'new tiles',
+    '/archive/games/one',
+    '/archive/games/two',
+    '/archive/games/sky',
+  ]);
   assertEquals(choices.some(recognised), false);
 });
 
-Deno.test('two rules that put a thing in one directory are one choice', () => {
-  const twice: GameModule = { ...tiles, drops: [{ place: 'module', label: 'a game', name: 'x' }, { place: 'module', label: 'a pack', name: 'x' }] };
+Deno.test('two rules that make a thing a new game of one module are one choice', () => {
+  const twice: GameModule = { ...tiles, drops: [{ place: 'new', label: 'a game', name: 'x' }, { place: 'new', label: 'a pack', name: 'x' }] };
   assertEquals(choicesOf(placementsOf(file('x'), [twice], []), { name: 'x', kind: 'file' }).map((choice) => choice.rule.label), ['a game']);
 });
 

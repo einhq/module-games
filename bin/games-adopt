@@ -1,0 +1,45 @@
+#!ts
+/** games-adopt — make a game from where it was before games were nodes a game node of its module. */
+import type { CmdReturn, Command } from '@ein/client';
+import { parseArgs } from '@ein/client';
+import { readModule } from '@games/catalog';
+import { type Adopted, adoptGame } from '@games/adopt';
+
+const gamesAdopt = async (cmd: Command): CmdReturn => {
+  const flags = parseArgs(cmd.args, { string: ['id'] });
+  const [module, from, name] = flags._.map(String);
+  const fail = async (message: string, code = 1) => {
+    await cmd.writeError(`games-adopt: ${message}\n`);
+    return code;
+  };
+  if (!module || !from || !name) return await fail('give the module, where the game is, and its name: games-adopt <module> <path> <name> [--id <old id>]', 2);
+  const found = await readModule(cmd, module);
+  if (typeof found === 'string') return await fail(found, 2);
+  let adopted: Adopted;
+  try {
+    adopted = await adoptGame(cmd, module, from, name, flags.id ? String(flags.id) : name);
+  } catch (error) {
+    return await fail(`${from}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (cmd.json) await cmd.writeJSON(adopted);
+  else await cmd.writeLn(`${from} is ${adopted.path}: ${adopted.files} files, ${adopted.links} links, ${adopted.saves} players' saves`);
+  return 0;
+};
+
+gamesAdopt.spec = {
+  name: 'games-adopt',
+  admin: true,
+  effect: 'write' as const,
+  description:
+    "Make a game from where a game module kept it before games were nodes, a file or a folder, a game of the module in /archive/games: the file, or the folder's files, moved into it and the folder removed; the links that led to the game, players' favourites, led to it; each player's saves of it named as the game, from its old id; and what the module says of it kept on it. A game module's setup runs it once over its old folder",
+  args: [
+    { name: 'module', type: 'string' as const, description: 'the game module that plays it' },
+    { name: 'path', type: 'path' as const, description: 'where the game was, its file or its folder' },
+    { name: 'name', type: 'string' as const, description: "the game's name in /archive/games, its id from now on" },
+  ],
+  flags: [{ name: 'id', type: 'string' as const, description: "the game's id before, which its players' saves folders are named by; its name when left out" }],
+  examples: ['games-adopt rover /groups/users/rover/star.rvr star', 'games-adopt rover /groups/users/rover/STAR star --id star-rover'],
+  returns: "Where the game is now, and how many files, links and players' saves folders moved.",
+};
+
+export default gamesAdopt;

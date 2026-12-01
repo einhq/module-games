@@ -35,6 +35,7 @@ import {
 } from './net.ts';
 import type { GameModule } from './api.ts';
 import { readModules } from './catalog.ts';
+import { gameName, GAMES_ROOT, SERVERS_ROOT } from './api.ts';
 import {
   type GamePlace,
   gamePlaces,
@@ -179,11 +180,12 @@ export class GameServers {
     await this.cmd.writeLn(`${this.cmd.name}: ${line}`).catch(() => undefined);
   }
 
-  /** The services folder, and each module's games' servers folders. */
+  /** The services folder, the hosted games' folder, and each module's games' servers folders. */
   async #prepare(): Promise<void> {
-    if (!(await this.cmd.sys.vfs.exists(this.cmd.access, SERVICES))) {
-      const made = await this.cmd.execute(`mkdir -p ${shq(SERVICES)}`);
-      if (made.code !== 0) throw new Error(`${SERVICES} not made: ${made.stderr.trim()}`);
+    for (const folder of [SERVICES, SERVERS_ROOT]) {
+      if (await this.cmd.sys.vfs.exists(this.cmd.access, folder)) continue;
+      const made = await this.cmd.execute(`mkdir -p ${shq(folder)}`);
+      if (made.code !== 0) throw new Error(`${folder} not made: ${made.stderr.trim()}`);
     }
     if (this.#listModules) await this.#refreshModules();
     else {
@@ -200,13 +202,13 @@ export class GameServers {
 
   /**
    * A module's games' servers folders, each open to every account and empty, since no game outlives
-   * the service; told of what changes in its games' folder; and its folder in `SERVICES`, which says
-   * the service runs its games.
+   * the service; told of what changes among the games; and its folder in `SERVICES`, which says the
+   * service runs its games.
    */
   async #prepareModule(module: string): Promise<void> {
     const vfs = this.cmd.sys.vfs;
     const found = (await readModules(this.cmd)).modules.find((each) => each.name === module);
-    if (!found) throw new Error(`${module} has no drop-in in /etc/games.d that says where its games are`);
+    if (!found) throw new Error(`${module} has no drop-in in /etc/games.d`);
     const places = await gamePlaces(this.cmd, found);
     for (const game of places) {
       if (!(await this.#servers(game))) continue;
@@ -218,7 +220,7 @@ export class GameServers {
     const subscription = await vfs.subscribe?.(() => this.cmd.access, (event) => {
       if (!event.path.split('/').includes(SERVERS_FOLDER)) watched.places = undefined;
       this.#schedule();
-    }, { pathPrefix: found.folder });
+    }, { pathPrefix: GAMES_ROOT });
     if (subscription) watched.subscription = subscription;
     this.#folders.set(module, watched);
     if (!(await vfs.exists(this.cmd.access, moduleService(module)))) await vfs.create(this.cmd.access, 'directory', SERVICES, module, { props: { mode: 0o755 } });
@@ -232,14 +234,20 @@ export class GameServers {
   }
 
   /**
-   * The servers folder of `game`, made open to every account when it is not there, as for a game
-   * added since; answers whether it is there.
+   * The servers folder of `game`, made when it is not there, as for a game added since: its folder
+   * in `SERVERS_ROOT`, open to every account, and the softlink in the game that leads to it, made as
+   * the administrator so a share link to the game reaches the sockets in it. Answers whether it is there.
    */
   async #servers(game: GamePlace): Promise<boolean> {
     const vfs = this.cmd.sys.vfs;
     if (await vfs.exists(this.cmd.access, game.servers).catch(() => false)) return true;
     try {
-      await vfs.create(this.cmd.access, 'directory', game.path, SERVERS_FOLDER, { props: { mode: SHARED_FOLDER_MODE } });
+      const name = gameName(game.path);
+      if (!name) throw new Error(`${game.path} is no game in ${GAMES_ROOT}`);
+      await vfs.ensure(this.cmd.access, 'directory', SERVERS_ROOT, name, { props: { mode: SHARED_FOLDER_MODE } });
+      if (!(await vfs.exists(this.cmd.access, game.servers, { follow: false }).catch(() => false))) {
+        await vfs.create(this.cmd.access, 'softlink', game.path, SERVERS_FOLDER, { props: { mode: 0o777, softlink: `${SERVERS_ROOT}/${name}` } });
+      }
       this.#unmade.delete(game.servers);
       return true;
     } catch (error) {

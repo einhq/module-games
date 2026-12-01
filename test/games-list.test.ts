@@ -31,11 +31,11 @@ Deno.test({ name: 'games-list', sanitizeResources: false, sanitizeOps: false }, 
       ]);
       await put('/tmp/games/tiles.json', [{ id: 'sky', title: 'Sky Tiles', state: 'installed' }]);
       await admin.execString('mkdir -p /games/blocks/one');
-      await put('/etc/games.d/blocks/games.json', { title: 'Blocks', route: '/blocks', list: 'cat /tmp/games/blocks.json', fetch: 'blocks-fetch', folder: '/games/blocks' });
+      await put('/etc/games.d/blocks/games.json', { title: 'Blocks', route: '/blocks', list: 'cat /tmp/games/blocks.json', fetch: 'blocks-fetch' });
       await admin.execString('cat > /etc/games.d/blocks/help.md', { stdin: '\nDrop a folder holding `data0.pak`.\n' });
-      await put('/etc/games.d/tiles/games.json', { title: 'Tiles', route: '/tiles', list: 'cat /tmp/games/tiles.json', folder: '/games/tiles' });
-      await put('/etc/games.d/broken/games.json', { title: 'Broken', route: 'nowhere', list: 'x', folder: '/games/broken' });
-      await put('/etc/games.d/silent/games.json', { title: 'Silent', route: '/silent', list: 'cat /tmp/games/missing.json', folder: '/games/silent' });
+      await put('/etc/games.d/tiles/games.json', { title: 'Tiles', route: '/tiles', list: 'cat /tmp/games/tiles.json' });
+      await put('/etc/games.d/broken/games.json', { title: 'Broken', route: 'nowhere', list: 'x' });
+      await put('/etc/games.d/silent/games.json', { title: 'Silent', route: '/silent', list: 'cat /tmp/games/missing.json' });
 
       const catalog = await admin.execJson<GamesCatalog>('games-list');
       assertEquals(catalog.modules.map((module) => module.name), ['blocks', 'silent', 'tiles']);
@@ -56,7 +56,7 @@ Deno.test({ name: 'games-list', sanitizeResources: false, sanitizeOps: false }, 
       assertStringIncludes(catalog.problems.join('\n'), 'silent: cat /tmp/games/missing.json failed');
 
       const text = await admin.execString('games-list', { json: false });
-      assertStringIncludes(text, 'Blocks (blocks), played at /blocks/<id>, in /games/blocks');
+      assertStringIncludes(text, 'Blocks (blocks), played at /blocks/<id>');
       assertStringIncludes(text, '  one  Blocks One  4.0 KB');
       assertStringIncludes(text, '  free  Free Blocks  free to fetch  2.0 KB');
     });

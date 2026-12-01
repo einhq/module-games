@@ -72,7 +72,12 @@ export type GameDialog<G extends GameEntry = GameEntry> = {
   icon: string;
   /** Whether `game` has the dialog; every game when left out. */
   has?(game: G): boolean;
-  Dialog: ComponentType<{ game: G; opened: boolean; onClose(): void }>;
+  /**
+   * The dialog, open while `opened`, which calls `onClose` to close. A dialog that changed what the
+   * module lists of the game, its title or its picture, calls `onChanged`, and the page reads the
+   * module's games again.
+   */
+  Dialog: ComponentType<{ game: G; opened: boolean; onClose(): void; onChanged(): void }>;
 };
 
 /**

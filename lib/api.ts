@@ -6,13 +6,40 @@
  */
 
 /**
+ * What is known of a game, kept as attributes on its node (`@games/nodes`): the module that plays it,
+ * and what anyone may ask of a game whatever plays it, which search finds it by. `games-describe`
+ * writes them from what the module's list answers (`GameEntry`); a module may write them itself.
+ */
+export type GameAttrs = {
+  /** The game module that plays it, by its name. */
+  module?: string;
+  /** Its title, as it is shown and found by name. */
+  name?: string;
+  genre?: string;
+  description?: string;
+  /** The year it came out. */
+  year?: number;
+  developer?: string;
+  publisher?: string;
+  /** The most who play it at once. */
+  players?: number;
+  /** What it was made for: `snes`, `megadrive`, `dos`, `windows`. */
+  platform?: string;
+  /** The name of another game it is played with: a Doom PWAD's IWAD, an expansion's game. */
+  needs?: string;
+};
+
+/**
  * A game a game module has, as its list command answers it (`--json`): installed and playable, or
  * offered, free to fetch with the module's fetch command. A module with several engines lists the
  * games of each; each is a card on the Games page. A module's own list may answer more about a
  * game than this; the Games page reads only this.
  */
 export type GameEntry = {
-  /** Which game it is in its module, also the last part of its page's route: `<route>/<id>`. */
+  /**
+   * Which game it is: an installed game's node's name, which is also the last part of its page's
+   * route (`<route>/<id>`) and names its saves; an offered game's offer's.
+   */
   id: string;
   title: string;
   state: 'installed' | 'offered';
@@ -20,22 +47,37 @@ export type GameEntry = {
   detail?: string;
   /** What the game is, a sentence or two, shown under its title on its page: one the module knows the game by. */
   description?: string;
+  /**
+   * Its genre, as libretro's database names genres (`Shooter`, `Strategy`, `Platform`,
+   * `Role-playing (RPG)`), so the Games page's **Genre** puts one genre's games of every module together.
+   */
+  genre?: string;
+  /** What is known of it beside, as its node keeps it (`GameAttrs`). */
+  year?: number;
+  developer?: string;
+  publisher?: string;
+  players?: number;
+  platform?: string;
+  needs?: string;
   /** An offered game: what it is, and the bytes fetching it downloads. */
   about?: string;
   download?: number;
   /** An installed game's bytes. */
   size?: number;
-  /** Its picture, at the game's own shape: a path in EiN's tree, or a `data:` URL. */
+  /**
+   * Its picture, at the game's own shape: a path in EiN's tree, which the browser caches, as
+   * `@games/cover`'s `keepCover` writes it beneath the game (`<path>/coverPhoto`).
+   */
   cover?: string;
   /**
    * An installed game: where a picture of it taken on its page goes, a PNG in EiN's tree its module
-   * reads its `cover` from from then on. The page offers to take the frame on the screen as its
-   * picture only when the module says where it goes.
+   * reads its `cover` from from then on, `<path>/coverPhoto` for a cover `keepCover` keeps. The page
+   * offers to take the frame on the screen as its picture only when the module says where it goes.
    */
   coverPath?: string;
   /**
-   * An installed game: where it is, its folder or its file. Deleting the game removes it, and a
-   * dropped file a game takes (a map) goes into it.
+   * An installed game: its node, `/archive/games/<id>`. Deleting the game removes it, and a dropped
+   * file a game takes (a map) goes into it.
    */
   path?: string;
   /**
@@ -76,12 +118,13 @@ export type GameEntry = {
  */
 export type DropRule = {
   /**
-   * Where a match goes: `module`, into the module's `folder` as it was dropped, a folder by its
-   * name; `own-folder`, a file into a folder of its own in `folder` named after the file without
-   * its extension (a game that is one file, kept in a folder by itself); `game`, into an installed
-   * game's `path`, under `into` when given (a map into `maps`).
+   * Where a match goes: `new`, a new game of the module named after it (a file without its
+   * extension), a dropped file into it and a dropped folder's files below the folder; `each`, a
+   * dropped folder whose every file one of the module's `new` rules takes, each of those files a new
+   * game (a console's folder of games); `game`, into an installed game's `path`, under `into` when
+   * given (a map into `maps`).
    */
-  place: 'module' | 'own-folder' | 'game';
+  place: 'new' | 'each' | 'game';
   /** What the match is called in the upload list and the chooser: `a Star Rover map`. */
   label: string;
   /** A regular expression the file's name, or the folder's, matches, without regard to case. */
@@ -95,6 +138,45 @@ export type DropRule = {
   /** `place: 'game'`: the families of the games that take it; every game of the module's when not given. */
   families?: string[];
 };
+
+/**
+ * Where the games are: a `game` node each under `GAMES_ROOT`, named as the game is known everywhere,
+ * its route, its saves and its servers. What the games module and the game modules keep that is no
+ * game is in `GAMES_DATA`, a module's in its `dataFolder`, the hosted games in `SERVERS_ROOT`.
+ */
+/** The games, a `game` node each. */
+export const GAMES_ROOT = '/archive/games';
+
+/** The node type of a game. */
+export const GAME_TYPE = 'game';
+
+/** What the games module and the game modules keep that is no game. */
+export const GAMES_DATA = '/var/lib/games';
+
+/** The hosted games, a folder for each game that has any (`<name>`), which its `.servers` links to. */
+export const SERVERS_ROOT = `${GAMES_DATA}/servers`;
+
+/** What the game module `module` keeps that is no game: a download every game plays on, a cache. */
+export const dataFolder = (module: string): string => `${GAMES_DATA}/${module}`;
+
+/** The path of the game named `name`. */
+export const gamePath = (name: string): string => `${GAMES_ROOT}/${name}`;
+
+/** The name of the game at `path`, a node right under `GAMES_ROOT`; undefined for any other path. */
+export function gameName(path: string): string | undefined {
+  const name = path.startsWith(`${GAMES_ROOT}/`) ? path.slice(GAMES_ROOT.length + 1) : '';
+  return name !== '' && !name.includes('/') && !name.startsWith('.') ? name : undefined;
+}
+
+/**
+ * The name a game made from a dropped thing called `dropped` takes: a file's name without its
+ * extension, a folder's as it is, with what a name cannot hold made `_`.
+ */
+export function gameNameOf(dropped: string, kind: 'file' | 'folder'): string {
+  const base = kind === 'file' ? dropped.replace(/\.[^.]+$/, '') : dropped;
+  const name = base.replace(/[/\\]/g, '_').replace(/^\.+/, '').trim();
+  return name || 'game';
+}
 
 /** What ends a match where the module's engine has it, unless its host says otherwise: 20 frags, and no time limit. */
 export const MATCH_LIMITS = { frags: 20, minutes: 0 } as const;
@@ -152,16 +234,22 @@ export type Offer = {
   download: number;
   /** What plays it, as the module's list names its games' families. */
   family?: string;
+  /** Its genre, as its game's entry says it (`GameEntry.genre`). */
+  genre?: string;
   /** The release, which is checked against its SHA-256 before anything of it is kept. */
   url?: string;
   sha256?: string;
   /**
-   * What of the release is kept: each a file or a folder, by its path in the module's folder (`to`)
-   * and, from a zip, its path in the zip (`from`); without `from`, the release itself, whole. One
-   * already there, one someone uploaded, is left as it is. The first is the game: it is offered
-   * while that is not there.
+   * What of the release is kept: each a file or a folder, by its path in the game made of it, named
+   * as the offer (`to`), and, from a zip, its path in the zip (`from`); without `from`, the release
+   * itself, whole. It is offered while there is no game of the module by its name.
    */
   keep: { from?: string; to: string }[];
+  /**
+   * What is kept is no game but what the module's games play on, kept in the module's data folder
+   * (`/var/lib/games/<module>`) by the same paths: offered while the first of them is not there.
+   */
+  data?: boolean;
   /**
    * Whether what is kept is readable by everyone, the folders it is in too: something every game of
    * the module plays on, which someone who opened a share link to a game reads beside it.
@@ -183,44 +271,31 @@ type GamesDropIn = {
   fetch?: string;
   /** The free games it offers, which `games-fetch` fetches. */
   offers?: Offer[];
-  /** Where its games are, a folder in the household's shared home: drops with `place: 'module'` or `'own-folder'` go into it. */
-  folder: string;
   drops?: DropRule[];
   /** How its games are played together, when they can be; its own service runs the games hosted. */
   multiplayer?: MultiplayerSpec;
-  /**
-   * Whether the Games page shows its installed games only once they are on a shelf (`Shelf`), as a
-   * module with hundreds of games does: the page's filter finds the others. Every game shows when
-   * left out.
-   */
-  shelf?: boolean;
 };
 
 /**
  * A game module as `games-list` answers it: its drop-in, by the module's name, and how to add its
  * games, the Markdown of `etc/games.d/help.md` beside its drop-in when it has one: which files a
  * game is, how its folder is laid out, where its music goes and in which format. The Games page's
- * help shows it under the module's title and its `folder`, so it has no title of its own, and its headings start at `####`.
+ * help shows it under the module's title, so it has no title of its own, and its headings start at `####`.
  */
 export type GameModule = GamesDropIn & { name: string; help?: string };
 
 /**
- * A shelf, a folder of softlinks to the games on it, for the games of a module with `shelf`:
- * `everyone`, the module's own in its folder (`<folder>/.shelf`), which the administrator puts games
- * on for everyone who reads the folder; `own`, a person's in their home (`~/.games/.shelf`), shown
- * to them alone.
+ * A game on the Games page: the entry, the module it is from, and, for an installed game with a
+ * `path`, when it was added, as the node at its path was made (ISO 8601).
  */
-export type Shelf = 'everyone' | 'own';
+export type CatalogGame = GameEntry & { module: string; added?: string };
 
 /**
- * A game on the Games page: the entry, the module it is from, and, for an installed game with a
- * `path`, when it was added, as the node at its path was made (ISO 8601), and, for one of a module
- * with `shelf`, the shelves it is on.
+ * What `games-added` made of the games an upload added: those that are new, by their paths, and
+ * those that were copies of a game of their module already here, removed, each by the path it had
+ * and the path of the game it copied.
  */
-export type CatalogGame = GameEntry & { module: string; added?: string; shelves?: Shelf[] };
-
-/** A game on a shelf, as `games-shelf` lists it: the shelf, the game's module, and where the game is. */
-export type ShelfEntry = { shelf: Shelf; module: string; path: string };
+export type AddedGames = { added: string[]; copies: { path: string; game: string }[] };
 
 /**
  * What `games-list` answers: the game modules, their games, installed ones first, and what could
@@ -248,7 +323,7 @@ export type ServerInfo = {
   /** The server's folder's name in its game's servers folder. */
   id: string;
   module: string;
-  /** The game's id in its module, where it is (its folder or its file), its title and family. */
+  /** The game's id, its node (`path`), its title and family. */
   game: string;
   path: string;
   /** The game's servers folder, which the hosted game's own folder is in (`<servers>/<id>`). */
@@ -294,6 +369,3 @@ export type Seat = {
   socket: string;
   address: string;
 };
-
-/** What `games-folders` did with a game module's folder: gave it an empty `processing` attribute (`kept`), found it had one (`already`), or found no folder (`missing`). */
-export type FolderKept = { module: string; folder: string; outcome: 'kept' | 'already' | 'missing' };

@@ -1,8 +1,11 @@
 #!ts
-/** games-fetch — fetch a free game a game module offers into the module's folder. */
+/** games-fetch — fetch a free game a game module offers, as a game of its own or into the module's data folder. */
 import type { CmdReturn, Command } from '@ein/client';
 import { shq } from '@ein/client';
 import { readModule } from '@games/catalog';
+import { describeGames } from '@games/describe';
+import { dataFolder, gamePath, GAMES_DATA } from '@games/api';
+import { newGame } from '@games/nodes';
 
 const gamesFetch = async (cmd: Command): CmdReturn => {
   const [name, id] = cmd.args.filter((arg) => !arg.startsWith('-'));
@@ -16,26 +19,29 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
   const offer = module.offers?.find((each) => each.id === id);
   if (!offer) return await fail(`${name} offers no ${id}: ${(module.offers ?? []).map((each) => each.id).join(', ') || 'it offers nothing'}`, 2);
   const run = async (line: string) => (await cmd.execute(line)).code === 0;
-
   // An offer without a release of its own the module fetches itself.
   if (!offer.url || !offer.sha256) {
     if (!module.fetch) return await fail(`${name} has no command that fetches ${id}`);
     const result = await cmd.execute(`${module.fetch} ${shq(id)}`);
     if (result.stdout) await cmd.write(result.stdout);
     if (result.stderr) await cmd.writeError(result.stderr);
+    if (result.code === 0 && !offer.data && await cmd.sys.vfs.exists(cmd.access, gamePath(id))) await describeGames(cmd, [gamePath(id)]);
     return result.code;
   }
 
-  const folder = module.folder;
-  // Fetched and unpacked in a hidden folder of the module's, on disk, where EiN's /tmp would hold a
-  // large release in memory; the games lists leave a hidden folder out.
-  const work = `${folder}/.fetch-${id}`;
+  // Fetched and unpacked in a hidden folder of the games' data, on disk, where EiN's /tmp would hold
+  // a large release in memory.
+  const work = `${GAMES_DATA}/.fetch-${name}-${id}`;
   const release = `${work}.download`;
   const there = (path: string) => cmd.sys.vfs.exists(cmd.access, path);
   const tidy = async () => {
     for (const path of [work, release]) if (await there(path)) await cmd.execute(`rm -r ${shq(path)}`);
   };
-  await run(`mkdir -p ${shq(folder)}`);
+  // What is kept goes into a new game named as the offer, or what is no game into the module's data folder.
+  let folder = dataFolder(name);
+  if (offer.data) await run(`mkdir -p ${shq(folder)}`);
+  else if (await there(gamePath(id))) return await fail(`there is a game ${id} already, ${gamePath(id)}`);
+  await run(`mkdir -p ${shq(GAMES_DATA)}`);
   if (!await run(`curl -fLs -o ${shq(release)} ${shq(offer.url)}`)) {
     await tidy();
     return await fail(`could not fetch ${offer.url}`);
@@ -50,6 +56,14 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
     await tidy();
     return await fail(`could not unpack ${offer.url}`);
   }
+  if (!offer.data) {
+    try {
+      folder = await newGame(cmd, name, id);
+    } catch (error) {
+      await tidy();
+      return await fail(error instanceof Error ? error.message : String(error));
+    }
+  }
   // Each kept file or folder is moved into place, unless one someone uploaded is there already.
   for (const { from, to } of offer.keep) {
     const target = `${folder}/${to}`;
@@ -58,11 +72,13 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
     const parent = target.slice(0, target.lastIndexOf('/'));
     if (!await run(`mkdir -p ${shq(parent)}`) || !await run(`mv ${shq(source)} ${shq(target)}`)) {
       await tidy();
+      // A game half made is no game.
+      if (!offer.data) await run(`rm -r ${shq(folder)}`);
       return await fail(`${offer.url} has no ${from ?? 'release'} to keep as ${to}`);
     }
   }
   await tidy();
-  // Readable by everyone, and the folders it is in, below the module's own.
+  // Readable by everyone, and the folders it is in, below the game or the data folder.
   if (offer.public) {
     for (const { to } of offer.keep) {
       await run(`chmod o+r ${shq(`${folder}/${to}`)}`);
@@ -70,6 +86,7 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
       for (let at = 1; at <= parts.length; at++) await run(`chmod o+rx ${shq(`${folder}/${parts.slice(0, at).join('/')}`)}`);
     }
   }
+  if (!offer.data) await describeGames(cmd, [folder]);
   await cmd.writeLn(`games-fetch: ${offer.title} is in ${folder}`);
   return 0;
 };
@@ -80,7 +97,7 @@ gamesFetch.spec = {
   effect: 'write' as const,
   json: false,
   description:
-    "Fetch a free game a game module offers into the module's folder, as Download on the Games page does: its release is fetched, checked against its SHA-256 and, a zip, unpacked, and what the module keeps of it moved into place, where nothing is already, readable by everyone when the offer is public; a game whose module fetches it itself is fetched with the module's own command",
+    "Fetch a free game a game module offers, as Download on the Games page does: its release is fetched, checked against its SHA-256 and, a zip, unpacked, and what the module keeps of it moved into a new game named as the offer in /archive/games, whose module's description is kept on it, or, for what is no game but what the module's games play on, into the module's data folder in /var/lib/games; readable by everyone when the offer is public. A game whose module fetches it itself is fetched with the module's own command",
   args: [
     { name: 'module', type: 'string' as const, description: 'the game module, as games-list lists it' },
     { name: 'game', type: 'string' as const, description: "the game, by its id among the module's offers" },

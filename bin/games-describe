@@ -1,0 +1,31 @@
+#!ts
+/** games-describe — keep on each game's node what its game module says of it. */
+import type { CmdReturn, Command } from '@ein/client';
+import { describeGames } from '@games/describe';
+
+const gamesDescribe = async (cmd: Command): CmdReturn => {
+  const paths = [...new Set(cmd.args.filter((arg) => !arg.startsWith('-')))];
+  if (paths.length === 0) {
+    await cmd.writeError('games-describe: give the games: games-describe <path>...\n');
+    return 2;
+  }
+  const described = await describeGames(cmd, paths);
+  if (cmd.json) await cmd.writeJSON(described);
+  else {
+    for (const each of described) await cmd.writeLn(each.error ? `${each.path}: ${each.error}` : `${each.path}: ${each.attrs?.name ?? ''}`);
+  }
+  return described.some((each) => each.error) ? 1 : 0;
+};
+
+gamesDescribe.spec = {
+  name: 'games-describe',
+  effect: 'write' as const,
+  description:
+    "Keep on each game's node, as its attributes, what its game module's list command says of it: its title as name, genre, description, year, developer, publisher, players, platform, and the game it needs. Search finds a game by them. An upload, a download and the move of the games run it",
+  args: [{ name: 'path', type: 'path' as const, variadic: true, description: 'the games, in /archive/games' }],
+  flags: [],
+  examples: ["games-describe '/archive/games/Star Rover'"],
+  returns: 'One entry per game: its path and the attributes written, or why none were.',
+};
+
+export default gamesDescribe;

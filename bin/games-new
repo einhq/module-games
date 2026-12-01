@@ -1,0 +1,41 @@
+#!ts
+/** games-new — make a new game of a game module, for an upload to fill. */
+import type { CmdReturn, Command } from '@ein/client';
+import { readModule } from '@games/catalog';
+import { newGame } from '@games/nodes';
+
+const gamesNew = async (cmd: Command): CmdReturn => {
+  const [name, title] = cmd.args.filter((arg) => !arg.startsWith('-'));
+  const fail = async (message: string, code = 1) => {
+    await cmd.writeError(`games-new: ${message}\n`);
+    return code;
+  };
+  if (!name || !title) return await fail("give the module and the game's name: games-new <module> <name>", 2);
+  const module = await readModule(cmd, name);
+  if (typeof module === 'string') return await fail(module, 2);
+  let path: string;
+  try {
+    path = await newGame(cmd, name, title, { free: true });
+  } catch (error) {
+    return await fail(error instanceof Error ? error.message : String(error));
+  }
+  if (cmd.json) await cmd.writeJSON({ path });
+  else await cmd.writeLn(path);
+  return 0;
+};
+
+gamesNew.spec = {
+  name: 'games-new',
+  effect: 'write' as const,
+  description:
+    "Make a new game of a game module in /archive/games, empty, for an upload to fill: the Games page makes one for each game dropped on it. It takes the name given, or the first free one after it, 'name (2)' and on",
+  args: [
+    { name: 'module', type: 'string' as const, description: 'the game module that plays it, as games-list lists it' },
+    { name: 'name', type: 'string' as const, description: "the game's name: what was dropped, a file's name without its extension" },
+  ],
+  flags: [],
+  examples: ["games-new rover 'Star Rover'"],
+  returns: 'Where the game is, its path.',
+};
+
+export default gamesNew;

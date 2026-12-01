@@ -21,7 +21,7 @@ const gamesList = async (cmd: Command): CmdReturn => {
   if (catalog.modules.length === 0) await cmd.writeLn('No game module is installed.');
   for (const module of catalog.modules) {
     const games = catalog.games.filter((game) => game.module === module.name);
-    await cmd.writeLn(`${module.title} (${module.name}), played at ${module.route}/<id>, in ${module.folder}`);
+    await cmd.writeLn(`${module.title} (${module.name}), played at ${module.route}/<id>`);
     if (games.length === 0) await cmd.writeLn('  no games');
     for (const game of games) {
       const facts = game.state === 'installed'
@@ -42,7 +42,7 @@ gamesList.spec = {
   flags: [],
   examples: ['games-list'],
   returns:
-    'The game modules (title, icon, the route a game is played at, its list and fetch commands, its folder, the rules it takes dropped files by, how it plays together, how to add its games in Markdown), every game each lists (id, module, title, installed or offered, size or download, cover, path, when it was added, family, maps), installed games first, and what could not be read: a drop-in that is wrong, a list command that failed.',
+    'The game modules (title, icon, the route a game is played at, its list and fetch commands, the rules it takes dropped files by, how it plays together, how to add its games in Markdown), every game each lists (id, module, title, installed or offered, size or download, cover, path, when it was added, family, genre, maps), installed games first, and what could not be read: a drop-in that is wrong, a list command that failed.',
 };
 
 export default gamesList;

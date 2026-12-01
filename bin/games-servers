@@ -56,7 +56,7 @@ gamesServers.spec = {
     { name: 'relay', type: 'bool' as const, description: 'Only the games the games-relay service runs: those of the modules whose players play peer to peer' },
     { name: 'count', type: 'bool' as const, description: 'Say only how many games run and how many play, in one line' },
   ],
-  examples: ['games-servers', 'games-servers --module arcade --count', 'games-servers --game /groups/users/arcade/demo'],
+  examples: ['games-servers', 'games-servers --module arcade --count', "games-servers --game '/archive/games/Star Rover'"],
   returns:
     "One entry per hosted game: its id, its module, the game's id, where it is (path), the folder its hosted games are in (servers), its title and family, the map, the mode, how many may play, who hosted it and when, its state (starting, running or failed, with the error), and its players with their frags, pings and seats.",
 };

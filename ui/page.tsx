@@ -47,7 +47,7 @@ import {
   serverLine,
   stopGame,
 } from './play.ts';
-import { gamesListOf } from './shelf.ts';
+import { gamesListOf } from './list.ts';
 import { useKept } from './kept.ts';
 import { openSound } from './sound.ts';
 import { laidOut, shown } from './layout.ts';
@@ -140,11 +140,11 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 const failed = (what: string) => (error: unknown) => notify({ message: `${what}: ${messageOf(error)}`, color: 'red' });
 
 /**
- * A game's picture as an image's source: a `data:` URL as it is, a path in EiN's tree through
- * `/file`, with `taken` after it once the page has taken a new picture to the same path, so the
- * browser fetches it again rather than show the one it has.
+ * A game's picture, a path in EiN's tree, as an image's source: through `/file`, with `taken` after
+ * it once the page has taken a new picture to the same path, so the browser fetches it again rather
+ * than show the one it has.
  */
-const coverSource = (cover: string, taken = 0): string => cover.startsWith('data:') ? cover : `${fileUrl(cover)}${taken ? `?taken=${taken}` : ''}`;
+const coverSource = (cover: string, taken = 0): string => `${fileUrl(cover)}${taken ? `?taken=${taken}` : ''}`;
 
 /**
  * The page a game of `adapter`'s module is played on, the module's route `<route>/:game`: the same
@@ -208,6 +208,8 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   const [games, setGames] = useState<G[] | null>(null);
   const [listError, setListError] = useState<string>();
   const [catalog, setCatalog] = useState<GamesCatalog | null>(null);
+  // The catalog as last asked for, which Play waits for: whether a game plays on its servers' network is in it.
+  const catalogAsked = useRef<Promise<GamesCatalog> | undefined>(undefined);
   const [state, setState] = useState<State>({ kind: 'idle' });
   // What the game says while it starts, and whether it has drawn its first frame: until then the
   // spinner stays over the frame, with what it says under it.
@@ -241,7 +243,9 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       setListError(undefined);
     }, (error) => setListError(messageOf(error)));
     // Without the catalog the game is still played, alone, and nothing is fetched.
-    execCommand<GamesCatalog>(CATALOG_COMMAND).then(setCatalog, () => setCatalog({ modules: [], games: [], problems: [] }));
+    const asked = execCommand<GamesCatalog>(CATALOG_COMMAND).catch((): GamesCatalog => ({ modules: [], games: [], problems: [] }));
+    catalogAsked.current = asked;
+    void asked.then(setCatalog);
   }, [adapter, shared]);
   useEffect(refresh, [refresh]);
 
@@ -301,7 +305,6 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     return () => globalThis.removeEventListener('pagehide', onHide);
   }, []);
 
-  const transport = module?.multiplayer?.transport ?? 'server';
   const play = useCallback(async ({ join, map }: Play = {}) => {
     if (!game || game.state !== 'installed') return;
     // On a touch screen the game is shown fullscreen in landscape, asked for in the tap, before anything is awaited.
@@ -324,6 +327,12 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       // last as long as the page.
       const username = currentUser.value?.username;
       const files = await kept.load();
+      // How the game is played together, once the catalog has said: Play pressed before it had is
+      // played on the game's network all the same.
+      const known = catalog ?? await catalogAsked.current;
+      const multiplayer = known?.modules.find((each) => each.name === adapter.module)?.multiplayer;
+      const spec = game.hostable ? multiplayer : undefined;
+      const transport = multiplayer?.transport ?? 'server';
       // A relayed game is played over its one link; a game played against servers is on the network of
       // all the game's servers, which its own menus find and join, joining `join` from the start.
       const relayed = join && transport === 'relay' ? await openRelay(join) : undefined;
@@ -393,7 +402,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       stop();
       setState({ kind: 'error', message: describe(error, log.current) });
     }
-  }, [adapter, game, handheld, kept.load, kept.onKeep, muted, spec, stop, transport]);
+  }, [adapter, catalog, game, handheld, kept.load, kept.onKeep, muted, stop]);
 
   // The frame the game draws, and the shape it is shown at: the adapter's when it gives one, which
   // holds whatever size the game draws at (a game whose pixels are not square), else each frame's
@@ -751,7 +760,8 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         )}
       </Box>
       {keys && game && <KeysDialog keys={keys} game={game} kept={kept.files} opened={keysOpen} onClose={() => setKeysOpen(false)} />}
-      {game && dialogs.map(({ label, Dialog }, index) => <Dialog key={label} game={game} opened={dialogOpen === index} onClose={() => setDialogOpen(null)} />)}
+      {game &&
+        dialogs.map(({ label, Dialog }, index) => <Dialog key={label} game={game} opened={dialogOpen === index} onClose={() => setDialogOpen(null)} onChanged={refresh} />)}
       <ConfirmDialog confirmation={confirming} onClose={() => setConfirming(null)} />
       {spec && game && <StartDialog opened={hosting} game={game} spec={spec} onClose={() => setHosting(false)} onStart={startServer} />}
       {!game ? <Absent listing={!games && !listError} error={listError} /> : (

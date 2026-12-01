@@ -3,12 +3,17 @@
 An [EiN](https://einhq.eu) module: the Games page under Browse, a card for each game the installed
 game modules have, and what those modules share, so that each brings only its engine.
 
-A game module drops in `etc/games.d/games.json`, which says how its games are listed and fetched,
-where they are played, and which dropped files are its own, and beside it `etc/games.d/help.md`,
-which the Games page's **How to add games** shows: how its games are put together to be dropped. Games gives it the rest: the page a
-game is played on, saved games in the player's home (`~/.games/<module>/<game>/`, or the folder of the game a game's
-entry names as its `saves`, as an expansion shares its game's), sound, keys and
-the mouse, and playing together over one socket node per hosted game.
+Every game is a node of type `game` in `/archive/games/<name>`, which holds the game module's files
+of it and what is known of it (`name`, `genre`, `year` and the rest, which search finds it by), and
+whose name is the game's id everywhere. A game module drops in `etc/games.d/games.json`, which says
+how its games are listed and fetched, where they are played, and which dropped files are its own,
+and beside it `etc/games.d/help.md`, which the Games page's **How to add games** shows: how its games
+are put together to be dropped. Games gives it the rest: the game nodes (`@games/nodes`), the page a
+game is played on, saved games in the player's home (`~/.games/<module>/<game>/`, or the folder of
+the game a game's entry names as its `saves`, as an expansion shares its game's), sound, keys and
+the mouse, and playing together over one socket node per hosted game, kept in
+`/var/lib/games/servers` and reached from inside the game. What a module keeps that is no game goes
+in `/var/lib/games/<module>`.
 
 It is developed inside a checkout of EiN core, as `modules/games`.
 

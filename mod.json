@@ -1,9 +1,9 @@
 {
   "name": "games",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Games: a card for each game the installed game modules have, the page each is played on, and what those modules share: saves, sound, dropped files and playing together",
   "license": "MIT",
-  "coreApi": "^0.15.79",
+  "coreApi": "^0.15.82",
   "exports": {
     "./api": "./lib/api.ts",
     "./net": "./lib/net.ts",
@@ -11,6 +11,7 @@
     "./wasm-server": "./lib/wasm-server.ts",
     "./offers": "./lib/offers.ts",
     "./png": "./lib/png.ts",
+    "./cover": "./lib/cover.ts",
     "./adapter": "./ui/adapter.ts",
     "./keyboard": "./ui/keyboard.tsx",
     "./key-names": "./ui/key-names.ts",
@@ -18,18 +19,38 @@
     "./page": "./ui/page.tsx",
     "./card": "./ui/card.tsx",
     "./worker": "./ui/worker.ts",
-    "./engine": "./ui/engine/mod.ts"
+    "./engine": "./ui/engine/mod.ts",
+    "./nodes": "./lib/nodes.ts"
   },
   "imports": {
+    "@games/adopt": "./lib/adopt.ts",
     "@games/catalog": "./lib/catalog.ts",
-    "@games/folders": "./lib/folders.ts",
+    "@games/copies": "./lib/copies.ts",
+    "@games/describe": "./lib/describe.ts",
     "@games/servers": "./lib/servers.ts",
-    "@games/shelves": "./lib/shelves.ts",
     "@std/assert": "jsr:@std/assert@^1.0.16"
   },
+  "roots": [
+    "/archive/games"
+  ],
+  "nodeTypes": [
+    {
+      "type": "game",
+      "label": "Game",
+      "plural": "Games",
+      "category": "content",
+      "root": "/archive/games",
+      "searchable": true,
+      "description": "A game in /archive/games, played on the Games page by the game module its module attribute names: inside, the module's files of it (a ROM, a WAD, paks, a disc's files), its coverPhoto and its .servers, a softlink to its hosted games in /var/lib/games/servers. Its name attribute is its title; genre, description, year, developer, publisher, players, platform and needs (the game it is played with) say the rest."
+    }
+  ],
   "ui": {
     "routes": {
-      "/games": "ui/pages/games.tsx"
+      "/games": "ui/pages/games.tsx",
+      "/games/game/:name": "ui/pages/game.tsx"
+    },
+    "open": {
+      "game": "/games/game/{name}"
     }
   }
 }

@@ -3,7 +3,7 @@
  * every chunk's CRC right, and the image data inflating to each row's filter byte 0 and its pixels.
  */
 import { assertEquals, assertRejects } from '@std/assert';
-import { crc32, encodePng, PNG_SIGNATURE, pngDataUrl } from '@games/png';
+import { crc32, encodePng, PNG_SIGNATURE } from '@games/png';
 
 type Chunk = { type: string; data: Uint8Array; crc: number };
 
@@ -47,14 +47,6 @@ Deno.test('a picture reads back from its PNG', async () => {
     assertEquals(row.subarray(1, 1 + width * 4), rgba.subarray(y * width * 4, (y + 1) * width * 4));
   }
   assertEquals(chunks[2].data.length, 0);
-});
-
-Deno.test('a data URL carries the same PNG', async () => {
-  const rgba = new Uint8Array([255, 0, 0, 255]);
-  const url = await pngDataUrl(1, 1, rgba);
-  assertEquals(url.startsWith('data:image/png;base64,'), true);
-  const bytes = Uint8Array.from(atob(url.slice('data:image/png;base64,'.length)), (char) => char.charCodeAt(0));
-  assertEquals(bytes, await encodePng(1, 1, rgba));
 });
 
 Deno.test('pixels that are not the picture are refused', async () => {
