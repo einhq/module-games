@@ -87,6 +87,30 @@ export function serverLine(server: ServerInfo, spec?: Pick<MultiplayerSpec, 'mod
   }${server.bots ? ' · with bots' : ''}`;
 }
 
+/** The most hosted games the frame's foot has a join button of; the rest are under Multiplayer. */
+export const JOINS_SHOWN = 3;
+
+/** The height of the frame's play button and its padding, with the line saying how many more servers there are: what the join buttons leave room for. */
+const JOINS_ROOM = 190;
+
+/** The height a join button takes at the frame's foot, the gap above it included. */
+const JOIN_HEIGHT = 60;
+
+/** How many join buttons the frame's foot has in a frame `height` pixels high: as many as fit under the play button, at least one, at most `JOINS_SHOWN`. */
+export function joinsFitting(height: number): number {
+  return Math.max(1, Math.min(JOINS_SHOWN, Math.floor((height - JOINS_ROOM) / JOIN_HEIGHT)));
+}
+
+/**
+ * The hosted games of `servers` there is a join button of, at the frame's foot and under
+ * Multiplayer: those running, by when they were hosted, `first`, the one the page was opened to
+ * join, before the rest.
+ */
+export function joinable(servers: ServerInfo[], first?: string): ServerInfo[] {
+  const running = servers.filter((server) => server.state === 'running');
+  return [...running.filter((server) => server.id === first), ...running.filter((server) => server.id !== first)];
+}
+
 /** Tell `running`, if any, whether the page holds it (`RunningGame.pause`); a game that fails to say so on the console. */
 export function holdGame(running: RunningGame | null | undefined, held: boolean): void {
   try {

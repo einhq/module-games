@@ -184,6 +184,12 @@ export const MATCH_LIMITS = { frags: 20, minutes: 0 } as const;
 /** The most frags or minutes a match is set to end at, which every engine's settings hold. */
 export const MATCH_LIMIT_MOST = 255;
 
+/** How many hosted games one person may have starting or running at once. */
+export const HOSTED_EACH = 3;
+
+/** How many hosted games may be starting or running at once here, of every module: each runs on this machine for as long as it is played. */
+export const HOSTED_MOST = 8;
+
 /** How a module's games are played together: the modes a game is hosted in, how many may play and watch, and which map a host is offered first. */
 export type MultiplayerSpec = {
   /** What the modes are called, by what the module's server takes: `deathmatch` → `Deathmatch`. The first is the default. */

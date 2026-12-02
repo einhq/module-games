@@ -78,7 +78,7 @@ export function useGameElement(running: RunningGame | null, holder: RefObject<HT
 }
 
 /** A part of a frame, in its pixels. */
-export type FrameView = { x: number; y: number; width: number; height: number };
+type FrameView = { x: number; y: number; width: number; height: number };
 
 /** How often the page asks a running game which part of its frame it shows (`RunningGame.view`), in milliseconds. */
 const VIEW_MS = 200;

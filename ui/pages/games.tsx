@@ -1,4 +1,23 @@
-import { ActionIcon, Badge, Box, Button, Center, Divider, getDefaultZIndex, Group, Loader, Paper, Portal, Radio, Stack, Text, Title, Tooltip } from '@mantine/core';
+import {
+  ActionIcon,
+  Badge,
+  Box,
+  Button,
+  Center,
+  Divider,
+  getDefaultZIndex,
+  Group,
+  Loader,
+  Paper,
+  Portal,
+  Radio,
+  SimpleGrid,
+  Stack,
+  Text,
+  Title,
+  Tooltip,
+  UnstyledButton,
+} from '@mantine/core';
 import { useSignals } from '@preact/signals-react/runtime';
 import {
   CardGrid,
@@ -16,7 +35,7 @@ import {
   PageLoader,
   TablerIcon,
 } from '@ein/ui/components';
-import { useCommand, useUrlParam } from '@ein/ui/hooks';
+import { useCommand, usePolledCommand, useUrlParam } from '@ein/ui/hooks';
 import { countOf, fileUrl, formatBytes, matchesText, shq } from '@ein/ui/lib';
 import {
   addToQueue,
@@ -33,7 +52,7 @@ import {
 } from '@ein/ui/signals';
 import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { type AddedGames, type CatalogGame, type GameModule, gameNameOf, type GamesCatalog } from '../../lib/api.ts';
+import { type AddedGames, type CatalogGame, type GameModule, gameNameOf, type GamesCatalog, type ServerInfo } from '../../lib/api.ts';
 import {
   anyPlacement,
   type Choice,
@@ -49,8 +68,14 @@ import {
   targetDir,
   topFiles,
 } from '../drops.ts';
-import { addedGames, gamesListState, gameSort, genreOf, genresOf, ofGenre, opening, ordered } from '../list.ts';
-import { fetchable, fetchCommand } from '../play.ts';
+import { addedGames, gamesJoinState, gamesListState, gameSort, genreOf, genresOf, ofGenre, opening, ordered } from '../list.ts';
+import { fetchable, fetchCommand, joinable, serverLine } from '../play.ts';
+
+/** The command that answers the games hosted here, of every game module. */
+const SERVERS_COMMAND = 'games-servers';
+
+/** How often the games hosted are asked for again: each asking reads every game module's games. */
+const SERVERS_POLL_MS = 15_000;
 
 /** The page draws its own band edge to edge. */
 export const handle = { fullBleed: true };
@@ -97,6 +122,10 @@ const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.in
  * page's address (`genre`, `sort`), with the filter's text (`q`), which narrows what the genre shows
  * and matches a game's genre and module too, and a game opened here links back to the page as it stood.
  *
+ * Above the cards, **Playing now** lists the games hosted here that run, of every module: a row each,
+ * whose game, whose server and how it is played, which opens the game's page with that server's Join
+ * first at its frame's foot (`gamesJoinState`).
+ *
  * As the page opens, without a genre and with nothing typed, it shows the reader's favourite games
  * (`opening`), those they starred with the heart over a card's picture (`FavouriteButton`); with
  * none, every game. A genre or typing finds every game. The grid draws only the cards near the
@@ -107,6 +136,7 @@ export default function GamesPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const catalog = useCommand<GamesCatalog>('games-list');
+  const servers = usePolledCommand<ServerInfo[]>(SERVERS_COMMAND, true, SERVERS_POLL_MS);
   const [text, setText] = useUrlParam('q');
   const [genreParam, setGenre] = useUrlParam('genre');
   const [sortParam, setSort] = useUrlParam('sort');
@@ -225,6 +255,12 @@ export default function GamesPage() {
           )
           : (
             <Stack gap='xl'>
+              <PlayingNow
+                servers={joinable(servers.data ?? [])}
+                games={games}
+                moduleOf={moduleOf}
+                onOpen={(server, module) => navigate(`${module.route}/${encodeURIComponent(server.game)}`, { state: gamesJoinState(location.search, server.id) })}
+              />
               {installed.length > 0 && (
                 <CardGrid
                   items={installed}
@@ -341,6 +377,54 @@ export default function GamesPage() {
       <input ref={pickFiles} type='file' multiple hidden onChange={(event) => picked(event.currentTarget)} />
       <input ref={pickFolder} type='file' hidden {...FOLDER_INPUT} onChange={(event) => picked(event.currentTarget)} />
     </Box>
+  );
+}
+
+/**
+ * The games hosted here that run, of every module, by when they were hosted: a row each with the
+ * game's picture, its title, whose server it is and how it is played, which `onOpen`s the game's
+ * page; nothing while none runs. A server of a module no longer installed is left out.
+ */
+function PlayingNow({ servers, games, moduleOf, onOpen }: {
+  servers: ServerInfo[];
+  games: CatalogGame[];
+  moduleOf: Map<string, GameModule>;
+  onOpen: (server: ServerInfo, module: GameModule) => void;
+}) {
+  const shown = servers.flatMap((server) => {
+    const module = moduleOf.get(server.module);
+    return module ? [{ server, module, game: games.find((game) => game.module === server.module && game.id === server.game) }] : [];
+  });
+  if (shown.length === 0) return null;
+  return (
+    <Stack gap='sm' data-games-playing>
+      <Title order={2} size='h4'>Playing now</Title>
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing='sm'>
+        {shown.map(({ server, module, game }) => (
+          <UnstyledButton
+            key={server.id}
+            onClick={() => onOpen(server, module)}
+            aria-label={`${server.title}: open ${server.startedBy}'s server`}
+            data-games-server={server.id}
+          >
+            <Paper withBorder p='xs' radius='md'>
+              <Group gap='sm' wrap='nowrap'>
+                <Center w={48} h={48} style={{ flex: 'none', overflow: 'hidden', borderRadius: 'var(--mantine-radius-sm)', background: 'var(--mantine-color-default-hover)' }}>
+                  {game?.cover
+                    ? <img src={coverUrl(game.cover)} alt='' style={{ width: '100%', height: '100%', objectFit: 'cover', imageRendering: 'pixelated' }} />
+                    : <ModuleIcon module={module} size={24} />}
+                </Center>
+                <Stack gap={0} style={{ minWidth: 0, flex: 1 }}>
+                  <Text size='sm' fw={600} truncate='end'>{game?.title ?? server.title}</Text>
+                  <Text size='xs' c='dimmed' truncate='end'>{server.startedBy}'s server · {serverLine(server, module.multiplayer)}</Text>
+                </Stack>
+                <TablerIcon name='chevron-right' size={18} style={{ flex: 'none' }} />
+              </Group>
+            </Paper>
+          </UnstyledButton>
+        ))}
+      </SimpleGrid>
+    </Stack>
   );
 }
 

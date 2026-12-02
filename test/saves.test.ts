@@ -1,10 +1,16 @@
 /**
  * How the page keeps what a game writes: one write after the other, each answer read to its end
  * before the next goes out, so the browser's 64 KiB of keepalive writes in flight is never taken up
- * by writes already done (ein/core#1669).
+ * by writes already done (ein/core#1669). And where a screenshot of a game goes, by what name.
  */
 import { assertEquals } from '@std/assert';
-import { keeper } from '../ui/saves.ts';
+import { keeper, screenshotName, screenshotsFolder } from '../ui/saves.ts';
+
+Deno.test("a screenshot goes to the game's folder of the home's .games/.screenshots, named by its local time without spaces", () => {
+  assertEquals(screenshotsFolder('wren', 'doom', 'doom2'), '/home/wren/.games/.screenshots/doom/doom2');
+  assertEquals(screenshotName(new Date(2026, 0, 5, 9, 3, 7)), '2026-01-05_09-03-07.png');
+  assertEquals(screenshotName(new Date(2026, 0, 5, 9, 3, 7), 2), '2026-01-05_09-03-07_2.png');
+});
 
 Deno.test('keeper reads each answer before the next write', async () => {
   const events: string[] = [];

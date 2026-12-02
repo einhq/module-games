@@ -5,7 +5,7 @@
  */
 import { assertEquals } from '@std/assert';
 import type { CatalogGame } from '@games/api';
-import { addedGames, gamesListOf, gamesListState, gameSort, genreOf, genresOf, ofGenre, opening, ordered } from '../ui/list.ts';
+import { addedGames, gamesJoinState, gamesListOf, gamesListState, gameSort, genreOf, genresOf, joinOf, ofGenre, opening, ordered } from '../ui/list.ts';
 
 const game = (module: string, title: string, added?: string): CatalogGame => ({ id: title, title, state: 'installed', module, ...(added ? { added } : {}) });
 
@@ -79,4 +79,11 @@ Deno.test('the games an upload added: installed in a directory it went into, and
   assertEquals(titles(addedGames(games, before, ['/games/rover'])), ['New', 'Inside', 'Own', 'Prefix']);
   assertEquals(titles(addedGames(games, before, ['/games/rover/own'])), ['Own']);
   assertEquals(titles(addedGames(games, before, [])), []);
+});
+
+Deno.test('a game opened from the games played now joins the one chosen, and links back to the page as it stood', () => {
+  const state = gamesJoinState('?genre=Shooter', 'k3x9');
+  assertEquals(gamesListOf(state), '/games?genre=Shooter');
+  assertEquals(joinOf(state), 'k3x9');
+  for (const other of [null, undefined, {}, gamesListState(''), { join: 7 }]) assertEquals(joinOf(other), undefined);
 });

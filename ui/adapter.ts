@@ -83,7 +83,8 @@ export type GameDialog<G extends GameEntry = GameEntry> = {
 /**
  * A game's keys as the page shows them where a keyboard plays: in a panel at the header's top right,
  * above its buttons, its controller drawn with the player's keys on its buttons, then the module's keys of its
- * own a row each, then the page's F11 Fullscreen, whose row is the fullscreen button; and in the
+ * own a row each, then the page's F8 Screenshot, for a player with an account, and F11 Fullscreen,
+ * whose rows are the screenshot and fullscreen buttons; and in the
  * dialog Keys under ⋮ opens, where the controller is `editable`. Which keys the player has, and where
  * they keep them, is the module's.
  */

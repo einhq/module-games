@@ -8,7 +8,7 @@ import { assert, assertEquals, assertFalse } from '@std/assert';
 import type { ServerInfo } from '../lib/api.ts';
 import { quitted, type RunningGame } from '../ui/adapter.ts';
 import { HeldInput, WheelSteps } from '../ui/input.ts';
-import { describe, firstMap, frameWidth, holdGame, limitsLine, modeLabel, pixelated, serverLine, stopGame } from '../ui/play.ts';
+import { describe, firstMap, frameWidth, holdGame, joinable, JOINS_SHOWN, joinsFitting, limitsLine, modeLabel, pixelated, serverLine, stopGame } from '../ui/play.ts';
 
 Deno.test('a host is offered the first of the default maps the game has, else its first map', () => {
   assertEquals(firstMap(['m1', 'dm2', 'dm1'], { defaultMaps: ['dm1', 'dm2'] }), 'dm1');
@@ -28,6 +28,24 @@ Deno.test("a mode is shown by the module's name for it, and a hosted game's line
   assertEquals(serverLine(watched, spec), 'm1 · cooperative · 2/2 playing · 1 watching');
   // Bots are not counted among those who play.
   assertEquals(serverLine({ ...server, bots: { skill: 'hard', fill: 4 } }, spec), 'm1 · cooperative · 2/8 playing · with bots');
+});
+
+Deno.test('every running hosted game of a game has a join button, by when it was hosted, the one the page was opened to join first', () => {
+  const server = (id: string, state: ServerInfo['state']) => ({ id, state } as ServerInfo);
+  const servers = [server('aaaa', 'running'), server('bbbb', 'starting'), server('cccc', 'running'), server('dddd', 'failed'), server('eeee', 'running')];
+  assertEquals(joinable(servers).map((found) => found.id), ['aaaa', 'cccc', 'eeee']);
+  assertEquals(joinable(servers, 'eeee').map((found) => found.id), ['eeee', 'aaaa', 'cccc']);
+  // One no longer running is not joined, however the page was opened.
+  assertEquals(joinable(servers, 'bbbb').map((found) => found.id), ['aaaa', 'cccc', 'eeee']);
+  assertEquals(joinable([]), []);
+});
+
+Deno.test("the frame's foot has as many join buttons as fit under the play button, one at least and a few at most", () => {
+  assertEquals(joinsFitting(270), 1);
+  assertEquals(joinsFitting(100), 1);
+  assertEquals(joinsFitting(320), 2);
+  assertEquals(joinsFitting(568), JOINS_SHOWN);
+  assertEquals(joinsFitting(2000), JOINS_SHOWN);
 });
 
 Deno.test('a hosted game says what ends a match in it, after its mode: a frag limit, a time limit, either, or none', () => {

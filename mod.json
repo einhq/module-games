@@ -1,6 +1,6 @@
 {
   "name": "games",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Games: a card for each game the installed game modules have, the page each is played on, and what those modules share: saves, sound, dropped files and playing together",
   "license": "MIT",
   "coreApi": "^0.15.82",

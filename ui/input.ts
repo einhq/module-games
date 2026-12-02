@@ -163,12 +163,24 @@ export function mayHaveMouse(pointer: boolean | 'fullscreen', fullscreen: boolea
  * the window's bubbling phase) never see a key or button the game takes. A key with Meta held down
  * stays the browser's. Every key and button held is let go of when the window loses the focus, the
  * frame does, or the game the mouse.
+ *
+ * With `screenshot`, F8 is the page's, never the game's, and takes one as it goes down: of the
+ * keys no browser or desktop takes, the one the games miss least (ein/core#1836).
  */
-export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLElement | null>, pointer: boolean | 'fullscreen', landscape = false): GameInput {
+export function useGameInput(
+  running: RunningGame | null,
+  frame: RefObject<HTMLElement | null>,
+  pointer: boolean | 'fullscreen',
+  landscape = false,
+  screenshot?: () => void,
+): GameInput {
   const [locked, setLocked] = useState(false);
   const [focused, setFocused] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const toggle = useRef<(() => void) | null>(null);
+  // Read as the key goes up, so the listeners stay as they are while the page's handler changes.
+  const shoot = useRef(screenshot);
+  shoot.current = screenshot;
   // Read as fullscreen is asked for, so a page that stops being a touch screen keeps the game as it is.
   const turns = useRef(landscape);
   turns.current = landscape;
@@ -275,12 +287,18 @@ export function useGameInput(running: RunningGame | null, frame: RefObject<HTMLE
         if (!event.repeat) toggle.current?.();
         return;
       }
+      // F8 takes a screenshot, when the player can take one, in place of the game's own F8.
+      if (event.code === 'F8' && shoot.current) {
+        keep(event);
+        if (!event.repeat) shoot.current();
+        return;
+      }
       if (event.code === 'Escape') escaped = performance.now();
       if (held.key(true, event.code)) keep(event);
     };
     // A key the game holds goes up to it wherever the focus is by then.
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === 'F11' && inside()) return keep(event);
+      if ((event.code === 'F11' || (event.code === 'F8' && shoot.current)) && inside()) return keep(event);
       if (held.key(false, event.code)) keep(event);
     };
     const onMouseDown = (event: MouseEvent) => {

@@ -12,7 +12,7 @@ import type { Command } from '@ein/client';
 import type { GameModule, Seat, ServerInfo } from './api.ts';
 import { listGames, readModules } from './catalog.ts';
 import { SERVER_ADDRESS, serverPath, serverSocket } from './net.ts';
-import { GAMES_DATA } from './api.ts';
+import { GAMES_DATA, HOSTED_EACH, HOSTED_MOST } from './api.ts';
 
 export { serverPath, serverSocket };
 
@@ -45,6 +45,20 @@ export const SHARED_FOLDER_MODE = 0o1777;
 
 /** How long a reader waits before it reads a `server.json` again that it caught while it was written. */
 const REREAD_MS = 150;
+
+/**
+ * Why `user` may not host one more game beside `servers`, the games hosted now, or undefined when
+ * they may: at most `HOSTED_EACH` of their own and `HOSTED_MOST` in all, a failed one not counted.
+ */
+export function hostingRefused(servers: ServerInfo[], user: string): string | undefined {
+  const live = servers.filter((server) => server.state !== 'failed');
+  if (live.length >= HOSTED_MOST) return `${live.length} games are hosted here already, the most there may be at once; games-stop stops one`;
+  const own = live.filter((server) => server.startedBy === user);
+  if (own.length >= HOSTED_EACH) {
+    return `you host ${own.length} games already (${own.map((server) => server.id).join(', ')}), the most one person may at once; games-stop stops one`;
+  }
+  return undefined;
+}
 
 /** What a new id is made of: letters and digits that are not read for one another. */
 const ID_LETTERS = 'abcdefghijkmnpqrstuvwxyz23456789';

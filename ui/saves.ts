@@ -14,6 +14,23 @@ export const savesFolder = (username: string, module: string, game: string): str
 /** Where `username` keeps what they have of every game of the module `module`, in their home's `.games` beside the other modules': the saves folders, and the files kept for all of them (`kept.shared`). */
 const moduleFolder = (username: string, module: string): string => `${homePath(username)}/.games/${module}`;
 
+/**
+ * Where `username` keeps the screenshots they take of the game `game` of the module `module`
+ * (`screenshotName`): in their home's `.games`, apart from the modules' saves.
+ */
+export const screenshotsFolder = (username: string, module: string, game: string): string => `${homePath(username)}/.games/.screenshots/${module}/${game}`;
+
+/**
+ * A screenshot's file name, by the second it was taken in, in local time, without spaces:
+ * `2026-12-01_14-03-22.png`, and `2026-12-01_14-03-22_2.png` for the `count`th taken in that second
+ * after the first.
+ */
+export function screenshotName(at: Date, count = 1): string {
+  const two = (value: number) => String(value).padStart(2, '0');
+  const stamp = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}_${two(at.getHours())}-${two(at.getMinutes())}-${two(at.getSeconds())}`;
+  return `${stamp}${count > 1 ? `_${count}` : ''}.png`;
+}
+
 /** The module's folder a game's saves folder `folder` is in. */
 const parentOf = (folder: string): string => folder.slice(0, folder.lastIndexOf('/'));
 

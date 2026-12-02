@@ -24,6 +24,15 @@ export const gamesListOf = (state: unknown): string => {
   return typeof list === 'string' && list.startsWith('/games') ? list : '/games';
 };
 
+/** The history state of a game opened from the Games page's games played now to join its hosted game `id`: the page as it stood, and the game to join. */
+export const gamesJoinState = (search: string, id: string) => ({ ...gamesListState(search), join: id });
+
+/** The hosted game a game's history `state` was opened to join (`gamesJoinState`), if any. */
+export const joinOf = (state: unknown): string | undefined => {
+  const join = (state as { join?: unknown } | null)?.join;
+  return typeof join === 'string' ? join : undefined;
+};
+
 /**
  * `games` in the order `sort`: by title, A to Z, or the games added last first, those with no time
  * of being added after them by title.

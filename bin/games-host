@@ -2,9 +2,9 @@
 /** games-host — host a game for others to join: the service that runs its module's games runs it. */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
-import { type GameEntry, MATCH_LIMIT_MOST, MATCH_LIMITS, type ServerInfo } from '@games/api';
+import { type GameEntry, HOSTED_EACH, HOSTED_MOST, MATCH_LIMIT_MOST, MATCH_LIMITS, type ServerInfo } from '@games/api';
 import { listGames, readModules } from '@games/catalog';
-import { gameServers, messageOf, moduleService, newId, readServer, waitFor, writeServer } from '@games/servers';
+import { gameServers, hostingRefused, listServers, messageOf, moduleService, newId, readServer, waitFor, writeServer } from '@games/servers';
 
 /** How long the service may take to load the game and start it. */
 const START_MS = 150_000;
@@ -85,6 +85,9 @@ const gamesHost = async (cmd: Command): CmdReturn => {
     );
   }
 
+  const refused = hostingRefused(await listServers(cmd), user);
+  if (refused) return await fail(refused);
+
   const id = await newId(cmd);
   const servers = gameServers(path);
   const info: ServerInfo = {
@@ -130,7 +133,7 @@ gamesHost.spec = {
   name: 'games-host',
   effect: 'write' as const,
   description:
-    "Host a game that others here join, and whoever holds a share link to the game made with --sockets: its module's service runs it until you stop it with games-stop or nobody has played for five minutes",
+    `Host a game that others here join, and whoever holds a share link to the game made with --sockets: its module's service runs it until you stop it with games-stop or nobody has played for five minutes. A game may be hosted many times over, up to ${HOSTED_EACH} at once by one person and ${HOSTED_MOST} at once in all`,
   args: [
     { name: 'module', type: 'string' as const, description: 'the game module, as games-list lists it' },
     { name: 'game', type: 'string' as const, description: 'the game, by its id in the module, as games-list lists it' },

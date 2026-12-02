@@ -200,7 +200,7 @@ const TAP_HOLD_MS = 100;
 const RIM = 1.1;
 
 /** How far from its middle a d-pad's knob follows the finger, of its radius. */
-export const KNOB_TRAVEL = 0.55;
+const KNOB_TRAVEL = 0.55;
 
 /** The d-pad a finger put down at `at` is on: within its round. */
 const dpadAt = (controls: TouchControl[], at: Point): Dpad | undefined =>

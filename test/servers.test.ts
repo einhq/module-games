@@ -6,13 +6,14 @@
  */
 import { assertEquals, assertNotEquals } from '@std/assert';
 import { ADMIN_ACCESS, type NodeVFS } from '@ein/testing';
-import type { ServerInfo } from '@games/api';
+import { HOSTED_EACH, HOSTED_MOST, type ServerInfo } from '@games/api';
 import { readModules } from '@games/catalog';
 import { SERVER_ADDRESS } from '@games/net';
 import {
   findServer,
   gamePlaces,
   gameServers,
+  hostingRefused,
   listServers,
   moduleService,
   newId,
@@ -47,6 +48,18 @@ Deno.test("a hosted game's paths are in its game's servers folder, reached from 
   assertEquals(serverFile('/archive/games/demo/.servers', 'k3x9'), '/archive/games/demo/.servers/k3x9/server.json');
   assertEquals(serverSocket('/archive/games/demo/.servers', 'k3x9'), '/archive/games/demo/.servers/k3x9/socket');
   assertEquals(moduleService('blocks'), '/var/lib/games/services/blocks');
+});
+
+Deno.test('a person hosts a few games at once, and the household a few more, a failed one not counted', () => {
+  const hosted = (count: number, startedBy: string, state: ServerInfo['state'] = 'running') =>
+    Array.from({ length: count }, (_, at) => ({ ...info('blocks', '/archive/games/demo', `${startedBy.slice(0, 2)}${at}`, '2026-11-27T18:00:00Z'), startedBy, state }));
+  assertEquals(hostingRefused([], 'anna'), undefined);
+  assertEquals(hostingRefused(hosted(HOSTED_EACH - 1, 'anna'), 'anna'), undefined);
+  assertEquals(hostingRefused([...hosted(HOSTED_EACH - 1, 'anna'), ...hosted(1, 'anna', 'failed')], 'anna'), undefined);
+  assertEquals(hostingRefused(hosted(HOSTED_EACH, 'anna'), 'anna')?.startsWith(`you host ${HOSTED_EACH} games already (an0, `), true);
+  assertEquals(hostingRefused(hosted(HOSTED_EACH, 'anna'), 'bo'), undefined);
+  assertEquals(hostingRefused(hosted(HOSTED_MOST, 'carl'), 'bo')?.startsWith(`${HOSTED_MOST} games are hosted here already`), true);
+  assertEquals(hostingRefused([...hosted(HOSTED_MOST - 1, 'carl'), ...hosted(1, 'carl', 'starting')], 'bo')?.startsWith(`${HOSTED_MOST} games`), true);
 });
 
 Deno.test('the way into a game is its socket and the server address', () => {

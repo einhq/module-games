@@ -9,14 +9,14 @@ import { GAME_TYPE, type GameAttrs, type GameEntry } from './api.ts';
 import { moduleGames, readModule } from './catalog.ts';
 
 /** What of a game's entry its node keeps, by the attribute it is kept as. */
-export function attrsOf(entry: GameEntry): GameAttrs {
+function attrsOf(entry: GameEntry): GameAttrs {
   const { title, genre, description, year, developer, publisher, players, platform, needs } = entry;
   const found: GameAttrs = { name: title, genre, description, year, developer, publisher, players, platform, needs };
   return Object.fromEntries(Object.entries(found).filter(([, value]) => value !== undefined)) as GameAttrs;
 }
 
 /** A game described, or why one was not. */
-export type Described = { path: string; attrs?: GameAttrs; error?: string };
+type Described = { path: string; attrs?: GameAttrs; error?: string };
 
 /**
  * Write on each game node at `paths` what its module's list command answers for it (`attrsOf`), as

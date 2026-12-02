@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  Badge,
   Box,
   Button,
   Combobox,
@@ -21,11 +22,12 @@ import {
 } from '@mantine/core';
 import { Dialog, DialogActions, EntityDetailHeader, HeaderTrail, ShareButton, TablerIcon } from '@ein/ui/components';
 import { usePhone, usePolledCommand, useWakeLock } from '@ein/ui/hooks';
+import { homePath } from '@ein/paths';
 import { fileUrl, formatBytes, shq } from '@ein/ui/lib';
 import { currentUser, execCommand, heldLinks, notify } from '@ein/ui/signals';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { type GameEntry, type GameModule, type GamesCatalog, MATCH_LIMIT_MOST, MATCH_LIMITS, type MultiplayerSpec, type ServerInfo } from '../lib/api.ts';
+import { type GameEntry, type GameModule, type GamesCatalog, HOSTED_EACH, MATCH_LIMIT_MOST, MATCH_LIMITS, type MultiplayerSpec, type ServerInfo } from '../lib/api.ts';
 import { type GameAdapter, type Progress as StartProgress, quitted, type RunningGame, type Sound } from './adapter.ts';
 import { useGameInput } from './input.ts';
 import { KEYS_PANEL_MAX, KEYS_PANEL_MIN, KEYS_PANEL_MIN_HEADER, KeysDialog, KeysPanel, useKeyboard, useWidth } from './keys.tsx';
@@ -42,13 +44,16 @@ import {
   frameWidth,
   gamesOf,
   holdGame,
+  joinable,
+  joinsFitting,
   LOG_TAIL,
   pixelated,
   serverLine,
   stopGame,
 } from './play.ts';
-import { gamesListOf } from './list.ts';
+import { gamesListOf, joinOf } from './list.ts';
 import { useKept } from './kept.ts';
+import { screenshotName, screenshotsFolder } from './saves.ts';
 import { openSound } from './sound.ts';
 import { laidOut, shown } from './layout.ts';
 import { TouchEditor, useTouchLayout } from './touch-layout.tsx';
@@ -139,6 +144,10 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 /** A notice of what failed and why, for a `.catch`. */
 const failed = (what: string) => (error: unknown) => notify({ message: `${what}: ${messageOf(error)}`, color: 'red' });
 
+/** The picture on `canvas` as a PNG, as it is at the call: the browser copies it at once and encodes it after. */
+const framePng = (canvas: HTMLCanvasElement): Promise<Blob> =>
+  new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('the frame could not be read')), 'image/png'));
+
 /**
  * A game's picture, a path in EiN's tree, as an image's source: through `/file`, with `taken` after
  * it once the page has taken a new picture to the same path, so the browser fetches it again rather
@@ -159,9 +168,9 @@ export function GamePage<G extends GameEntry>({ adapter }: { adapter: GameAdapte
  * The game `id` of `adapter`'s module. The header has the trail back to Games, the game's picture,
  * its title and description and how it is played at its foot, and at its bottom right its controls:
  * playing together, Play on a map, mute,
- * fullscreen, and ⋮ with Keys, Share, for a game at a path in its module's folder, Use
- * this frame as cover, while the game runs and its module says where a picture of it goes
- * (`GameEntry.coverPath`), and Delete game. Where a keyboard plays a game whose
+ * fullscreen, and ⋮ with Keys, Share, for a game at a path in its module's folder, Take
+ * screenshot, while the game runs, Use this frame as cover, while the game runs and its module says
+ * where a picture of it goes (`GameEntry.coverPath`), and Delete game. Where a keyboard plays a game whose
  * module draws its keys (`adapter.keys`), a wide header has them in a panel above the controls, whose F11
  * row is the fullscreen button then, and Keys opens a dialog to change them in. Until the game runs, and after it ends, its cover stands
  * dimmed in the frame behind the play button. A
@@ -173,14 +182,16 @@ export function GamePage<G extends GameEntry>({ adapter }: { adapter: GameAdapte
  *
  * The player's files of the game are kept in their home (`savesFolder`): read as the page shows the
  * game and again as it starts, and written as the game writes them and as the Keys dialog changes a
- * key (`useKept`); the keys' drawing shows the player's keys from them. Without an account nothing
- * is kept past the page.
+ * key (`useKept`); the keys' drawing shows the player's keys from them. Their screenshots, which
+ * F8 and Take screenshot take, go to a folder of their home of their own
+ * (`screenshotsFolder`). Without an account nothing is kept past the page, and no screenshot taken.
  *
  * Share makes a share link to the game's folder, which opens this page for someone without an
  * account: they play the game alone, or on a server of it, under the name they give in the game, and
- * nothing of theirs is kept. Playing together is in the header, for a game its module hosts: Start
- * server has EiN run a server of the game, for an account. Play starts the game alone, whose own
- * menus find the servers; while one runs, a button at the frame's foot joins it at once.
+ * nothing of theirs is kept. Playing together is under Multiplayer in the header, for a game its
+ * module hosts: Start a server there has EiN run one more server of the game, for an account, and
+ * each server that runs is joined there and by its button at the frame's foot. Play starts the game
+ * alone, whose own menus find every server.
  */
 function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G>; id: string }) {
   const phone = usePhone();
@@ -428,7 +439,41 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   useGameElement(running, layer);
   // A game played with a gamepad, or watched, gets no touches, so the screen is kept awake while it runs.
   useWakeLock(!!running && !paused);
-  const { locked, focused, fullscreen, toggleFullscreen } = useGameInput(running, frame, adapter.pointer ?? false, handheld);
+  // The canvas the game's frame is on, as the game drew it last: the game's own when it shows its
+  // frames itself (`RunningGame.element`), else the page's.
+  const frameCanvas = useCallback((): HTMLCanvasElement | null => {
+    const own = running?.element;
+    return own ? (own instanceof HTMLCanvasElement ? own : own.querySelector('canvas')) : canvas.current;
+  }, [running]);
+  // The second the screenshot taken last was taken in, by its first's name, and how many were taken
+  // in it, so a second one in the same second is not written over it.
+  const lastShot = useRef({ name: '', count: 0 });
+  // The frame on the screen as a screenshot in the player's home (`screenshotsFolder`), at the
+  // game's own size, while the game goes on: for a player with an account, while the game runs.
+  const takeScreenshot = useCallback(async () => {
+    const node = frameCanvas();
+    const username = user?.username;
+    if (!game || !node || !username) return;
+    try {
+      // Read now, in the key press or click, before the game draws on.
+      const png = framePng(node);
+      const folder = screenshotsFolder(username, adapter.module, game.id);
+      const at = new Date();
+      const first = screenshotName(at);
+      const count = lastShot.current.name === first ? lastShot.current.count + 1 : 1;
+      lastShot.current = { name: first, count };
+      const name = screenshotName(at, count);
+      await execCommand(`mkdir -p ${shq(folder)}`);
+      // PUT stores the body at the path as it is.
+      const response = await fetch(fileUrl(`${folder}/${name}`), { method: 'PUT', body: await png });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      notify({ message: `Screenshot saved: ~/${folder.slice(homePath(username).length + 1)}/${name}` });
+    } catch (error) {
+      failed('The screenshot was not saved')(error);
+    }
+  }, [adapter.module, game, user?.username, frameCanvas]);
+  const screenshot = user && running ? takeScreenshot : undefined;
+  const { locked, focused, fullscreen, toggleFullscreen } = useGameInput(running, frame, adapter.pointer ?? false, handheld, screenshot);
 
   // On a touch screen a game is shown fullscreen in landscape, with its controls beside it where its
   // module has them; where a
@@ -529,23 +574,24 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   };
 
   const [shownPixels, setShownPixels] = useState(0);
+  // How high the frame is shown, which says how many join buttons fit at its foot.
+  const [shownHeight, setShownHeight] = useState(0);
   const framed = !!game;
   useEffect(() => {
     const node = canvas.current;
-    if (!node) return;
-    const observer = new ResizeObserver(() => setShownPixels(node.clientWidth * devicePixelRatio));
+    const box = holder.current;
+    if (!node || !box) return;
+    const observer = new ResizeObserver(() => {
+      setShownPixels(node.clientWidth * devicePixelRatio);
+      setShownHeight(box.clientHeight);
+    });
     observer.observe(node);
+    observer.observe(box);
     return () => observer.disconnect();
   }, [framed]);
 
   // How many pictures the page has taken of the game, which its cover's address carries.
   const [taken, setTaken] = useState(0);
-  // The canvas the game's frame is on, as the game drew it last: the game's own when it shows its
-  // frames itself (`RunningGame.element`), else the page's.
-  const frameCanvas = useCallback((): HTMLCanvasElement | null => {
-    const own = running?.element;
-    return own ? (own instanceof HTMLCanvasElement ? own : own.querySelector('canvas')) : canvas.current;
-  }, [running]);
   // The frame on the screen as the game's picture, at the game's own size (`frameCanvas`), and the
   // game goes on running while it is written to the module's `coverPath`, in place of what was there.
   const takeCover = useCallback(async () => {
@@ -553,7 +599,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     const path = game?.coverPath;
     if (!game || !node || !path) return;
     try {
-      const png = await new Promise<Blob>((resolve, reject) => node.toBlob((blob) => blob ? resolve(blob) : reject(new Error('the frame could not be read')), 'image/png'));
+      const png = await framePng(node);
       // A picture put there before is an upload, frozen, so it is removed, with what EiN keeps
       // beneath it, rather than written over.
       await execCommand(`rm -rf ${shq(path)}`);
@@ -595,21 +641,23 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   // The games hosted of this one, in its folder, asked for again every few seconds while it can be played together.
   const servers = usePolledCommand<ServerInfo[]>(serversCommand(game?.path ?? ''), !!spec && !!game?.path, SERVERS_POLL_MS);
   const ours = spec ? (servers.data ?? []).filter((server) => server.module === adapter.module && server.game === id) : [];
-  // The server hosted for the game, which Play joins; every one runs on the game's network.
-  const hosted = ours.find((server) => server.state === 'running' || server.state === 'starting');
+  // The servers of the game there is a Join of, each on the game's network, the one the page was opened to join first.
+  const joins = joinable(ours, joinOf(location.state));
   hostedNow.current = ours;
   useEffect(() => {
     lan.current?.update(ours);
     lobby.current?.update(ours);
   }, [servers.data]);
   const [hosting, setHosting] = useState(false);
-  const [starting, setStarting] = useState(false);
+  // How many servers this page asked for that have not started yet.
+  const [starting, setStarting] = useState(0);
+  const [serversOpen, setServersOpen] = useState(false);
 
   // A server of the game, which runs until it is stopped or nobody plays on it.
   const startServer = useCallback((hosting: Hosting) => {
     setHosting(false);
-    setStarting(true);
-    hostServer(adapter.module, id, hosting).then(() => servers.refetch(), failed('The server did not start')).finally(() => setStarting(false));
+    setStarting((count) => count + 1);
+    hostServer(adapter.module, id, hosting).then(() => servers.refetch(), failed('The server did not start')).finally(() => setStarting((count) => count - 1));
   }, [adapter.module, id, servers.refetch]);
   const stopHosted = useCallback((server: ServerInfo) => {
     const playing = server.players.length;
@@ -633,6 +681,8 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   }, [state, stop, servers.refetch]);
   const title = game?.title ?? adapter.title;
   const offered = game?.state === 'offered';
+  // Before Play and after the game stopped, a Join of each server at the frame's foot.
+  const foot = joins.length > 0 && !offered && !held && (state.kind === 'idle' || state.kind === 'error');
   const map = game && installed && adapter.startsOnMap && game.maps?.length
     ? <MapChoice maps={game.maps} titles={game.mapTitles} disabled={state.kind === 'loading'} onChoose={(chosen) => void play({ map: chosen })} />
     : undefined;
@@ -660,14 +710,28 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         ? 'Turn the phone on its side to play on the whole screen; Back, or holding it upright, pauses it.'
         : panel
         ? ''
-        : `${adapter.help} F11 toggles fullscreen.`}
+        : `${adapter.help} ${user ? 'F8 takes a screenshot, ' : ''}F11 toggles fullscreen.`}
     </Text>
   );
 
   // The header's buttons: under the title on a phone, else at the header's bottom right.
   const controls = game && (
     <Group gap='xs' wrap={phone ? 'wrap' : 'nowrap'} justify='flex-end' data-game-controls>
-      {spec && <Multiplayer hosted={hosted} starting={starting} onStart={() => setHosting(true)} onStop={stopHosted} />}
+      {spec && (
+        <Multiplayer
+          servers={ours}
+          joins={joins}
+          spec={spec}
+          playing={state.kind === 'running' ? state.server?.id : undefined}
+          busy={state.kind === 'loading'}
+          starting={starting}
+          opened={serversOpen}
+          onOpened={setServersOpen}
+          onStart={() => setHosting(true)}
+          onJoin={(server) => void play({ join: server })}
+          onStop={stopHosted}
+        />
+      )}
       {map}
       <Tooltip label={muted ? 'Sound on' : 'Sound off'}>
         <ActionIcon variant='light' size='input-xs' onClick={toggleMuted} aria-label={muted ? 'Sound on' : 'Sound off'} data-game-mute>
@@ -688,12 +752,13 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
           </ActionIcon>
         </Tooltip>
       )}
-      {((installed && game.path && user) || keys || dialogs.length > 0) && (
+      {((installed && game.path && user) || keys || dialogs.length > 0 || screenshot) && (
         <GameMenu
           onKeys={keys && (() => setKeysOpen(true))}
           dialogs={dialogs.map(({ label, icon }, index) => ({ label, icon, open: () => setDialogOpen(index) }))}
           // Shared at this page, with its servers to join when it can be played together.
           share={user && installed && game.path ? { path: game.path, page: location.pathname, sockets: !!spec } : undefined}
+          onScreenshot={screenshot}
           onCover={user && state.kind === 'running' && game.coverPath ? takeCover : undefined}
           onDelete={user && installed && game.path ? remove : undefined}
         />
@@ -753,13 +818,22 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
             }}
           >
             {panel
-              ? <KeysPanel keys={keys} game={game} kept={kept.files} width={panelWidth} fullscreen={{ disabled: state.kind !== 'running', toggle: toggleFullscreen }} />
+              ? (
+                <KeysPanel
+                  keys={keys}
+                  game={game}
+                  kept={kept.files}
+                  width={panelWidth}
+                  fullscreen={{ disabled: state.kind !== 'running', toggle: toggleFullscreen }}
+                  screenshot={user ? { disabled: !screenshot, take: () => void takeScreenshot() } : undefined}
+                />
+              )
               : <span />}
             {controls}
           </Box>
         )}
       </Box>
-      {keys && game && <KeysDialog keys={keys} game={game} kept={kept.files} opened={keysOpen} onClose={() => setKeysOpen(false)} />}
+      {keys && game && <KeysDialog keys={keys} game={game} kept={kept.files} screenshot={!!user} opened={keysOpen} onClose={() => setKeysOpen(false)} />}
       {game &&
         dialogs.map(({ label, Dialog }, index) => <Dialog key={label} game={game} opened={dialogOpen === index} onClose={() => setDialogOpen(null)} onChanged={refresh} />)}
       <ConfirmDialog confirmation={confirming} onClose={() => setConfirming(null)} />
@@ -833,6 +907,10 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
                   imageRendering: 'pixelated',
                 }}
               >
+                {
+                  // With servers to join at its foot, the space above them is split evenly about what stands in the middle.
+                  foot && <Box aria-hidden style={{ flex: '1 0 0' }} />
+                }
                 {offered ? <Offer game={game} admin={user?.admin === true} canFetch={fetchable(module, game.id)} fetching={fetching} onFetch={() => void fetchGame()} /> : (
                   <>
                     {state.kind === 'error' && (
@@ -872,7 +950,15 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
                           <UnstyledButton onClick={() => void play()} aria-label={`Play ${title}`} data-game-play>
                             <TablerIcon name='player-play-filled' size={112} color='#fff' style={{ filter: 'drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6))' }} />
                           </UnstyledButton>
-                          {hosted?.state === 'running' && <JoinServer server={hosted} spec={spec} onJoin={() => void play({ join: hosted })} />}
+                          {foot && (
+                            <JoinServers
+                              servers={joins}
+                              shown={joinsFitting(shownHeight)}
+                              spec={spec}
+                              onJoin={(server) => void play({ join: server })}
+                              onMore={() => setServersOpen(true)}
+                            />
+                          )}
                         </>
                       )}
                   </>
@@ -948,40 +1034,54 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
 }
 
 /**
- * At the foot of the frame while a server of the game runs: a button that starts the game on it at
- * once, saying whose it is, its map and mode and how many play. The play button above it starts the
- * game alone, whose own menus find the server too.
+ * At the frame's foot while servers of the game run: a button for each of the first `shown`, as
+ * many as fit the frame (`joinsFitting`), which starts the game on it at once, saying whose it is, its map and mode and how many play, and
+ * under them how many more there are, which opens Multiplayer. The play button above starts the game
+ * alone, whose own menus find every server too.
  */
-function JoinServer({ server, spec, onJoin }: { server: ServerInfo; spec?: MultiplayerSpec; onJoin: () => void }) {
+function JoinServers({ servers, shown, spec, onJoin, onMore }: {
+  servers: ServerInfo[];
+  shown: number;
+  spec?: MultiplayerSpec;
+  onJoin: (server: ServerInfo) => void;
+  onMore: () => void;
+}) {
+  const more = servers.length - shown;
   return (
-    <>
-      {/* A button by its look too: the pointer, and lighter on hover and on keyboard focus. */}
+    <Stack gap={6} align='center' justify='flex-end' w='100%' style={{ flex: '1 0 0' }} data-game-joins>
+      {/* Buttons by their look too: the pointer, and lighter on hover and on keyboard focus. */}
       <style>
-        {`[data-game-join] { cursor: pointer; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.25); transition: background 120ms, border-color 120ms; }
-[data-game-join]:hover, [data-game-join]:focus-visible { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.6); }`}
+        {`[data-game-join], [data-game-join-more] { cursor: pointer; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.25); transition: background 120ms, border-color 120ms; }
+[data-game-join]:hover, [data-game-join]:focus-visible, [data-game-join-more]:hover, [data-game-join-more]:focus-visible { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.6); }`}
       </style>
-      <UnstyledButton
-        onClick={onJoin}
-        data-game-join
-        aria-label={`Join ${server.startedBy}'s server`}
-        pos='absolute'
-        bottom='var(--mantine-spacing-md)'
-        left='50%'
-        maw='calc(100% - 2 * var(--mantine-spacing-md))'
-        px='md'
-        py='xs'
-        style={{ transform: 'translateX(-50%)', borderRadius: 'var(--mantine-radius-md)', backdropFilter: 'blur(4px)' }}
-      >
-        <Group gap='sm' wrap='nowrap'>
-          <TablerIcon name='users' size={22} color='#fff' style={{ flex: 'none' }} />
-          <Stack gap={0} style={{ minWidth: 0 }}>
-            <Text c='white' fw={600} size='sm' truncate='end'>Join {server.startedBy}'s server</Text>
-            <Text c='gray.3' size='xs' truncate='end'>{serverLine(server, spec)}</Text>
-          </Stack>
-          <TablerIcon name='player-play-filled' size={22} color='#fff' style={{ flex: 'none', marginLeft: 'var(--mantine-spacing-xs)' }} />
-        </Group>
-      </UnstyledButton>
-    </>
+      {servers.slice(0, shown).map((server) => (
+        <UnstyledButton
+          key={server.id}
+          onClick={() => onJoin(server)}
+          data-game-join={server.id}
+          aria-label={`Join ${server.startedBy}'s server on ${server.map}`}
+          w={360}
+          maw='100%'
+          px='md'
+          py='xs'
+          style={{ flex: 'none', borderRadius: 'var(--mantine-radius-md)', backdropFilter: 'blur(4px)' }}
+        >
+          <Group gap='sm' wrap='nowrap'>
+            <TablerIcon name='users' size={22} color='#fff' style={{ flex: 'none' }} />
+            <Stack gap={0} style={{ minWidth: 0, flex: 1 }}>
+              <Text c='white' fw={600} size='sm' truncate='end'>Join {server.startedBy}'s server</Text>
+              <Text c='gray.3' size='xs' truncate='end'>{serverLine(server, spec)}</Text>
+            </Stack>
+            <TablerIcon name='player-play-filled' size={22} color='#fff' style={{ flex: 'none', marginLeft: 'var(--mantine-spacing-xs)' }} />
+          </Group>
+        </UnstyledButton>
+      ))}
+      {more > 0 && (
+        <UnstyledButton onClick={onMore} px='sm' py={4} style={{ flex: 'none', borderRadius: 'var(--mantine-radius-xl)' }} data-game-join-more>
+          <Text c='gray.2' size='xs'>{more === 1 ? '1 more server' : `${more} more servers`}</Text>
+        </UnstyledButton>
+      )}
+    </Stack>
   );
 }
 
@@ -1091,13 +1191,15 @@ function MapChoice({ maps, titles, disabled, onChoose }: { maps: string[]; title
 /**
  * ⋮ with the game's Keys, where its module draws them and a keyboard plays, the module's dialogs of its
  * own (`GameAdapter.dialogs`), and what is done to the game itself: Share, a link to its folder that opens it at `page` and joins its servers with
- * `sockets`; Use this frame as cover, while it runs and its module takes one; and Delete game, for a
+ * `sockets`; Take screenshot, while it runs for a player with an account; Use this frame as cover,
+ * while it runs and its module takes one; and Delete game, for a
  * game whose files are here.
  */
-function GameMenu({ onKeys, dialogs, share, onCover, onDelete }: {
+function GameMenu({ onKeys, dialogs, share, onScreenshot, onCover, onDelete }: {
   onKeys?: () => void;
   dialogs: { label: string; icon: string; open: () => void }[];
   share?: { path: string; page: string; sockets: boolean };
+  onScreenshot?: () => void;
   onCover?: () => void;
   onDelete?: () => void;
 }) {
@@ -1120,6 +1222,11 @@ function GameMenu({ onKeys, dialogs, share, onCover, onDelete }: {
           </Menu.Item>
         ))}
         {share && <ShareButton menuItem path={share.path} link={{ page: share.page, sockets: share.sockets, noun: 'game' }} />}
+        {onScreenshot && (
+          <Menu.Item leftSection={<TablerIcon name='camera' size={16} />} onClick={onScreenshot} data-game-screenshot>
+            Take screenshot
+          </Menu.Item>
+        )}
         {onCover && (
           <Menu.Item leftSection={<TablerIcon name='photo' size={16} />} onClick={onCover} data-game-cover>
             Use this frame as cover
@@ -1136,44 +1243,92 @@ function GameMenu({ onKeys, dialogs, share, onCover, onDelete }: {
 }
 
 /**
- * The header's buttons for playing together: Start server, for an account and never for a share
- * link's visitor, or Stop server for the one who started it and an administrator.
+ * Multiplayer, in the header of a game played together, with the number of servers of it running:
+ * its menu has Start a server, for an account and never for a share link's visitor, while they host
+ * fewer than `HOSTED_EACH`; each server running, which joins it, the one played in marked, and each
+ * starting; and Stop for each the reader hosted, or every one for an administrator. A share link's
+ * visitor sees it only while a server runs. `opened` is the menu's, which the frame's foot opens too.
  */
-function Multiplayer({ hosted, starting, onStart, onStop }: {
-  hosted?: ServerInfo;
-  starting: boolean;
+function Multiplayer({ servers, joins, spec, playing, busy, starting, opened, onOpened, onStart, onJoin, onStop }: {
+  servers: ServerInfo[];
+  joins: ServerInfo[];
+  spec: MultiplayerSpec;
+  playing?: string;
+  busy: boolean;
+  starting: number;
+  opened: boolean;
+  onOpened: (opened: boolean) => void;
   onStart: () => void;
+  onJoin: (server: ServerInfo) => void;
   onStop: (server: ServerInfo) => void;
 }) {
   const user = currentUser.value;
-  const mine = !!hosted && (hosted.startedBy === user?.username || user?.admin === true);
+  const coming = servers.filter((server) => server.state === 'starting');
+  const stoppable = [...joins, ...coming].filter((server) => server.startedBy === user?.username || user?.admin === true);
+  const hosting = servers.filter((server) => server.state !== 'failed' && server.startedBy === user?.username).length;
+  const waiting = starting > 0 || coming.length > 0;
+  if (!user && joins.length === 0) return null;
   return (
-    <>
-      {user && (!hosted || hosted.state === 'starting') && (
+    <Menu opened={opened} onChange={onOpened} position='bottom-end' shadow='md' width={340} withinPortal>
+      <Menu.Target>
         <Button
           size='xs'
           variant='light'
-          leftSection={<TablerIcon name='server' size={16} />}
-          loading={starting || hosted?.state === 'starting'}
-          onClick={onStart}
-          data-game-start
+          leftSection={<TablerIcon name='users' size={16} />}
+          rightSection={waiting
+            ? <Loader size={12} />
+            : joins.length > 0
+            ? <Badge size='xs' circle variant='filled' data-game-servers-count>{joins.length}</Badge>
+            : <TablerIcon name='chevron-down' size={14} />}
+          data-game-multiplayer
         >
-          Start server
+          Multiplayer
         </Button>
-      )}
-      {hosted?.state === 'running' && mine && (
-        <Button
-          size='xs'
-          variant='light'
-          color='red'
-          leftSection={<TablerIcon name='server-off' size={16} />}
-          onClick={() => onStop(hosted)}
-          data-game-stop
-        >
-          Stop server
-        </Button>
-      )}
-    </>
+      </Menu.Target>
+      <Menu.Dropdown>
+        {user && (
+          <Menu.Item
+            leftSection={<TablerIcon name='server' size={16} />}
+            onClick={onStart}
+            disabled={hosting >= HOSTED_EACH}
+            data-game-start
+          >
+            {hosting >= HOSTED_EACH ? `Start a server: you host ${HOSTED_EACH}, the most at once` : 'Start a server…'}
+          </Menu.Item>
+        )}
+        <Menu.Label>{joins.length + coming.length > 0 ? 'Servers of this game' : 'No server of this game runs'}</Menu.Label>
+        {joins.map((server) => (
+          <Menu.Item
+            key={server.id}
+            leftSection={<TablerIcon name={server.id === playing ? 'check' : 'player-play'} size={16} />}
+            onClick={() => onJoin(server)}
+            disabled={busy || server.id === playing}
+            data-game-server={server.id}
+          >
+            <Text size='sm' truncate='end'>{server.id === playing ? `Playing on ${server.startedBy}'s server` : `Join ${server.startedBy}'s server`}</Text>
+            <Text size='xs' c='dimmed' truncate='end'>{serverLine(server, spec)}</Text>
+          </Menu.Item>
+        ))}
+        {coming.map((server) => (
+          <Menu.Item key={server.id} leftSection={<Loader size={14} />} disabled data-game-server={server.id}>
+            <Text size='sm' truncate='end'>{server.startedBy}'s server is starting</Text>
+            <Text size='xs' c='dimmed' truncate='end'>{server.map}</Text>
+          </Menu.Item>
+        ))}
+        {stoppable.length > 0 && <Menu.Divider />}
+        {stoppable.map((server) => (
+          <Menu.Item
+            key={server.id}
+            color='red'
+            leftSection={<TablerIcon name='server-off' size={16} />}
+            onClick={() => onStop(server)}
+            data-game-stop={server.id}
+          >
+            Stop {server.startedBy === user?.username ? 'your' : `${server.startedBy}'s`} server on {server.map}
+          </Menu.Item>
+        ))}
+      </Menu.Dropdown>
+    </Menu>
   );
 }
 
@@ -1326,8 +1481,8 @@ function StartDialog({ opened, game, spec, onClose, onStart }: {
         </Group>
       )}
       <Text size='xs' c='dimmed'>
-        EiN runs the server until you stop it or nobody plays on it for a while. Join at the foot of the game's frame enters it, for everyone here who has the game and anyone
-        with a share link to it.
+        EiN runs the server until you stop it or nobody plays on it for a while, beside any others of the game. Its Join, at the foot of the game's frame and under
+        Multiplayer, enters it, for everyone here who has the game and anyone with a share link to it. You may host {HOSTED_EACH} at once.
       </Text>
       <DialogActions>
         <Button variant='default' onClick={onClose}>Cancel</Button>

@@ -34,7 +34,7 @@ export async function gameNodes(cmd: Command, module: string, path?: string): Pr
 }
 
 /** `name`, or the first of `name (2)`, `name (3)` … that no node under `GAMES_ROOT` has. */
-export async function freeGameName(cmd: Command, name: string): Promise<string> {
+async function freeGameName(cmd: Command, name: string): Promise<string> {
   const taken = new Set((await cmd.sys.vfs.children(cmd.access, GAMES_ROOT).catch(() => [])).map((child) => child.name));
   if (!taken.has(name)) return name;
   for (let n = 2;; n++) {
