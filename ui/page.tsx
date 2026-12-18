@@ -20,7 +20,7 @@ import {
   UnstyledButton,
   useCombobox,
 } from '@mantine/core';
-import { Dialog, DialogActions, EntityDetailHeader, HeaderTrail, ShareButton, TablerIcon } from '@ein/ui/components';
+import { AccessButton, Dialog, DialogActions, EntityDetailHeader, HeaderTrail, TablerIcon } from '@ein/ui/components';
 import { usePhone, usePolledCommand, useWakeLock } from '@ein/ui/hooks';
 import { homePath } from '@ein/paths';
 import { fileUrl, formatBytes, shq } from '@ein/ui/lib';
@@ -168,7 +168,7 @@ export function GamePage<G extends GameEntry>({ adapter }: { adapter: GameAdapte
  * The game `id` of `adapter`'s module. The header has the trail back to Games, the game's picture,
  * its title and description and how it is played at its foot, and at its bottom right its controls:
  * playing together, Play on a map, mute,
- * fullscreen, and ⋮ with Keys, Share, for a game at a path in its module's folder, Take
+ * fullscreen, and ⋮ with Keys, Access, for a game at a path in its module's folder, Take
  * screenshot, while the game runs, Use this frame as cover, while the game runs and its module says
  * where a picture of it goes (`GameEntry.coverPath`), and Delete game. Where a keyboard plays a game whose
  * module draws its keys (`adapter.keys`), a wide header has them in a panel above the controls, whose F11
@@ -1190,7 +1190,7 @@ function MapChoice({ maps, titles, disabled, onChoose }: { maps: string[]; title
 
 /**
  * ⋮ with the game's Keys, where its module draws them and a keyboard plays, the module's dialogs of its
- * own (`GameAdapter.dialogs`), and what is done to the game itself: Share, a link to its folder that opens it at `page` and joins its servers with
+ * own (`GameAdapter.dialogs`), and what is done to the game itself: Access, with a link to its folder that opens it at `page` and joins its servers with
  * `sockets`; Take screenshot, while it runs for a player with an account; Use this frame as cover,
  * while it runs and its module takes one; and Delete game, for a
  * game whose files are here.
@@ -1221,7 +1221,7 @@ function GameMenu({ onKeys, dialogs, share, onScreenshot, onCover, onDelete }: {
             {label}
           </Menu.Item>
         ))}
-        {share && <ShareButton menuItem path={share.path} link={{ page: share.page, sockets: share.sockets, noun: 'game' }} />}
+        {share && <AccessButton menuItem path={share.path} link={{ page: share.page, sockets: share.sockets, noun: 'game' }} />}
         {onScreenshot && (
           <Menu.Item leftSection={<TablerIcon name='camera' size={16} />} onClick={onScreenshot} data-game-screenshot>
             Take screenshot
