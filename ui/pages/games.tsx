@@ -41,8 +41,8 @@ import {
   addToQueue,
   currentUser,
   execCommand,
-  isAuthenticated,
   loadStars,
+  mayWrite,
   notify,
   readDroppedFiles,
   setStarred,
@@ -431,12 +431,13 @@ function PlayingNow({ servers, games, moduleOf, onOpen }: {
 /**
  * Over the picture of an installed game: the heart that makes it one of the reader's favourites,
  * which the page opens on, or takes it out; filled while it is one. Its click does not open the
- * game. The guest has no favourites, which are kept in the reader's home, and no heart.
+ * game. The guest has no favourites, which are kept in the reader's home, and no heart; nor has a
+ * sign-in shown as a group, which writes nothing.
  */
 function FavouriteButton({ path, title }: { path: string; title: string }) {
   useSignals();
   const [busy, setBusy] = useState(false);
-  if (!isAuthenticated.value) return null;
+  if (!mayWrite.value) return null;
   const liked = starredPaths.value.has(path);
   const toggle = () => {
     setBusy(true);
