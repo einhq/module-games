@@ -3,7 +3,7 @@
  * the engine, and a `ServerEngine` runs each game. A module whose games play against a server
  * (`transport: 'server'`) gives an engine of its own, which runs a dedicated server, in a worker so
  * a slow frame never holds up EiN (`startWasmServer` runs one built with Emscripten); games' own service runs every relayed game (`transport:
- * 'relay'`) with `relayEngine`, which runs no game and passes each player's datagrams to the others.
+ * 'relay'`) with `relayEngine` (`relay.ts`), which runs no game and passes each player's datagrams to the others.
  *
  * `GameServers` keeps a servers folder in each game of its modules that can be hosted
  * (`gameServers`), a folder or a file, open to every account, and watches them: the games are those
@@ -13,26 +13,16 @@
  * minutes is stopped, and one that failed stays listed a minute with why before its folder goes. It
  * makes each running game's socket node and listens on it: whoever connects sits down at an address
  * of the game's (`playerAddress`), which their seat's name keeps while the game runs, so a player who
- * comes back (a page reloaded) is the same player to the game. Every frame a player sends goes to the
- * engine with their address; every frame the engine sends for an address goes to that player. It runs
+ * comes back (a page reloaded) is the same player to the game. The engine is given the port each
+ * player's frames come and go over, to pass to its worker, which then talks with the player without a
+ * turn of EiN's thread. It runs
  * as the administrator, who owns each socket and so listens on it. A module's folder in `SERVICES`
  * says the service runs its games.
  */
 import { type Command, isSocketListener, shq, type SocketConnection, type SocketListener, type SocketPeer, type UserAttrs } from '@ein/client';
 import { USERS_PATH } from '@ein/paths';
 import type { ServerInfo, ServerPlayer } from './api.ts';
-import {
-  addressNumber,
-  addressText,
-  BROADCAST_ADDRESS,
-  controlFrame,
-  MAX_DATAGRAM,
-  playerAddress,
-  RELAY_HEADER,
-  relayAddress,
-  type RelayPeer,
-  setRelayAddress,
-} from './net.ts';
+import { addressNumber, addressText, MAX_DATAGRAM, playerAddress, RELAY_HEADER } from './net.ts';
 import type { GameModule } from './api.ts';
 import { readModules } from './catalog.ts';
 import { gameName, GAMES_ROOT, SERVERS_ROOT } from './api.ts';
@@ -56,7 +46,10 @@ type HostedPlayer = Omit<ServerPlayer, 'seat'> & { address: string };
 
 /** What a running game has of the service that runs it. */
 export type ServerIo = {
-  /** A framed datagram for the player at `ip`; dropped when nobody plays there, as the network drops it. */
+  /**
+   * A framed datagram for the player at `ip`, whose port the engine has not been given: one `seated`
+   * refuses. Dropped when nobody is there, as the network drops it.
+   */
   send(ip: number, framed: Uint8Array): void;
   /** A line for the service's log. */
   log(line: string): void;
@@ -66,12 +59,15 @@ export type ServerIo = {
   ended(error?: string): void;
 };
 
-/** A game running, as its engine gives it. */
+/** A game running, as its engine gives it, in a worker of its own. */
 export type HostedGame = {
-  /** A frame the player at `ip` sent, as it came: the engine's to keep and to change. */
-  deliver(ip: number, framed: Uint8Array): void;
   /**
-   * The player of seat `seat` sat down at `ip`, before anything they send is delivered. Answers why
+   * The port the frames of the player at `ip` come and go over, each a `Uint8Array`: the engine's to
+   * pass to its worker, which then reaches the player without a turn of EiN's thread.
+   */
+  carry(ip: number, port: MessagePort): void;
+  /**
+   * The player of seat `seat` sat down at `ip`, before their port is handed over. Answers why
    * they may not play, when they may not, and the service then closes their link.
    */
   seated?(ip: number, seat: string): string | undefined;
@@ -364,7 +360,11 @@ export class GameServers {
     this.#games.set(id, running);
     const gaveUp = Promise.withResolvers<never>();
     const io: ServerIo = {
-      send: (ip, framed) => void running.seats.get(ip)?.connection.write(framed).catch(() => undefined),
+      send: (ip, framed) => {
+        const connection = running.seats.get(ip)?.connection;
+        if (connection?.port) connection.port.postMessage(framed);
+        else void connection?.write(framed).catch(() => undefined);
+      },
       log: (line) => void (line.trim() && this.#log(`${id}: ${line}`)),
       status: (map, players) => void this.#status(running, map, players),
       ended: (error) => {
@@ -432,14 +432,15 @@ export class GameServers {
     }
     running.listener = listener;
     void (async () => {
-      for (let connection = await listener.accept(); connection; connection = await listener.accept()) void this.#seat(running, connection);
+      const next = () => listener.accept(undefined, { handOn: true });
+      for (let connection = await next(); connection; connection = await next()) void this.#seat(running, connection);
     })().catch(() => undefined);
   }
 
   /**
    * Seat the player of `connection`: under their account's name, or `visitor` for a share link's, the
-   * first of it, `-2`, `-3` and on that nobody plays from now, at the address that name had. Pass
-   * what they send to the engine until the connection ends.
+   * first of it, `-2`, `-3` and on that nobody plays from now, at the address that name had. The
+   * engine has their port until the connection ends.
    */
   async #seat(running: Running, connection: SocketConnection): Promise<void> {
     const base = await this.#nameOf(connection.peer);
@@ -458,15 +459,20 @@ export class GameServers {
       return;
     }
     await this.#log(`${running.id}: ${name} sits at ${addressText(ip)}`);
+    // A player in EiN's own thread has no port to hand on, so the game is given one made here.
+    const link = connection.port ? undefined : new MessageChannel();
+    if (link) link.port1.onmessage = ({ data }: MessageEvent<Uint8Array>) => void connection.write(data).catch(() => undefined);
+    running.hosted?.carry(ip, connection.port ?? link!.port2);
     try {
       for (;;) {
         const framed = await connection.read(CHUNK);
         if (framed.length === 0) break;
-        running.hosted?.deliver(ip, framed);
+        link?.port1.postMessage(framed);
       }
     } catch {
       // Closed under the read.
     } finally {
+      link?.port1.close();
       if (running.seats.get(ip) === seat) {
         running.seats.delete(ip);
         if (this.#games.get(running.id) === running) running.hosted?.left?.(ip);
@@ -522,82 +528,5 @@ export class GameServers {
   async #remove(path: string): Promise<void> {
     const result = await this.cmd.execute(`rm -r ${shq(path)}`);
     if (result.code !== 0 && await this.cmd.sys.vfs.exists(this.cmd.access, path).catch(() => false)) await this.#log(`${path} not removed: ${result.stderr.trim()}`);
-  }
-}
-
-/** How often the relay says who plays. */
-const STATUS_MS = 2_000;
-
-/**
- * The relay, the engine games' own service runs every relayed game with: no game runs on the
- * server. It seats as many players as the game was hosted for, and as many more to watch as its
- * module says (`watchers`), tells each who plays and who hosts, the player seated longest, when
- * anyone sits down or leaves, and passes each datagram on to the player it is for, or to every other
- * one when it is for `BROADCAST_ADDRESS`, with the address it is from in place of the one it was for
- * (the framing in `@games/net`).
- */
-export function relayEngine(): ServerEngine {
-  return { start: (info, io) => Promise.resolve(new Relay(info, io)) };
-}
-
-/** One relayed game: the seats played from, by address, in the order they sat down. */
-class Relay implements HostedGame {
-  readonly #seats = new Map<number, string>();
-  readonly #timer: ReturnType<typeof setInterval>;
-  readonly #broadcast = addressNumber(BROADCAST_ADDRESS);
-
-  constructor(private readonly info: ServerInfo, private readonly io: ServerIo) {
-    this.#timer = setInterval(() => this.#status(), STATUS_MS);
-  }
-
-  seated(ip: number, seat: string): string | undefined {
-    if (this.#seats.size >= this.info.maxPlayers + (this.info.watchers ?? 0)) {
-      const reason = this.info.watchers
-        ? `the game has room for ${this.info.maxPlayers} players and ${this.info.watchers} more to watch, and that many are in it`
-        : `the game has room for ${this.info.maxPlayers} players, and that many play`;
-      this.io.send(ip, controlFrame({ type: 'refused', reason }));
-      return reason;
-    }
-    this.#seats.set(ip, seat);
-    this.#changed();
-    return undefined;
-  }
-
-  left(ip: number): void {
-    if (this.#seats.delete(ip)) this.#changed();
-  }
-
-  deliver(ip: number, framed: Uint8Array): void {
-    const to = relayAddress(framed);
-    if (to === undefined || !this.#seats.has(ip)) return;
-    setRelayAddress(framed, ip);
-    if (to === this.#broadcast) {
-      for (const other of this.#seats.keys()) if (other !== ip) this.io.send(other, framed);
-    } else if (to !== ip && this.#seats.has(to)) {
-      this.io.send(to, framed);
-    }
-  }
-
-  stop(): void {
-    clearInterval(this.#timer);
-  }
-
-  /** Who plays, by address. */
-  #players(): RelayPeer[] {
-    return [...this.#seats].sort(([a], [b]) => a - b).map(([ip, seat]) => ({ address: addressText(ip), seat }));
-  }
-
-  /** Someone sat down or left: every player is told who plays now and who hosts, and the service too. */
-  #changed(): void {
-    const players = this.#players();
-    const [host] = this.#seats.keys();
-    if (host !== undefined) {
-      for (const ip of this.#seats.keys()) this.io.send(ip, controlFrame({ type: 'roster', you: addressText(ip), host: addressText(host), players }));
-    }
-    this.#status();
-  }
-
-  #status(): void {
-    this.io.status(this.info.map, this.#players().map(({ address, seat }) => ({ name: seat, address })));
   }
 }

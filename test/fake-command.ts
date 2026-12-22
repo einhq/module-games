@@ -59,6 +59,31 @@ export function fakeCommand(vfs: NodeVFS, access: Access = ADMIN_ACCESS, name = 
   } as unknown as FakeCommand;
 }
 
+/** Put `data` in the file at `path` on `vfs`, making its folder. */
+export async function put(vfs: NodeVFS, path: string, data: Uint8Array): Promise<void> {
+  const folder = path.slice(0, path.lastIndexOf('/'));
+  await fakeCommand(vfs).execute(`mkdir -p '${folder}'`);
+  await vfs.ensure(ADMIN_ACCESS, 'file', folder, path.slice(folder.length + 1), { props: { mode: 0o644 } });
+  const handle = await vfs.open(ADMIN_ACCESS, path, { mode: 'w' });
+  try {
+    await handle.write(data);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * The games module's code its workers run, where they are started from. A test checks the types of
+ * what a worker imports too, and a worker's code has nothing beside it to find its own by: these come
+ * without, and are checked as the module's files instead.
+ */
+export async function installWorkers(vfs: NodeVFS): Promise<void> {
+  for (const name of ['net.ts', 'peers.ts', 'relay-worker.ts', 'wasm-server-worker.ts']) {
+    const code = await Deno.readTextFile(new URL(`../lib/${name}`, import.meta.url));
+    await put(vfs, `/usr/modules/games/lib/${name}`, new TextEncoder().encode(`// @ts-nocheck\n${code.replace(/^import type .*$/gm, '')}`));
+  }
+}
+
 /** An in-memory VFS with Anna and Bo's accounts in `/etc/users`. */
 export async function householdVfs(): Promise<{ vfs: NodeVFS; dispose(): Promise<void> }> {
   const { vfs, dispose } = await createTestVfs();

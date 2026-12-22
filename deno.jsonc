@@ -28,6 +28,7 @@
     "@games/offers": "./lib/offers.ts",
     "@games/page": "./ui/page.tsx",
     "@games/png": "./lib/png.ts",
+    "@games/relay": "./lib/relay.ts",
     "@games/servers": "./lib/servers.ts",
     "@games/wasm-server": "./lib/wasm-server.ts",
     "@games/worker": "./ui/worker.ts",

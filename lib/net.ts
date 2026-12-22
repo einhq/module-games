@@ -17,7 +17,7 @@
 export const SERVER_ADDRESS = '10.66.0.1';
 
 /** The bytes before a datagram's own: the port it is from and the port it is for. */
-export const FRAME_HEADER = 4;
+const FRAME_HEADER = 4;
 
 /** The longest datagram a frame carries, UDP's. */
 export const MAX_DATAGRAM = 65535;
@@ -75,7 +75,7 @@ export class Network {
 
   /**
    * `pump`, when given, is called before every read, to deliver what came since: the server's worker
-   * takes its players' datagrams from a `Ring` there, so they reach a game that reads in a loop
+   * takes its players' datagrams from their ports there, so they reach a game that reads in a loop
    * without returning, as a server that waits for its players' answers in one does. `queue` is how
    * many datagrams a socket keeps unread.
    */
@@ -122,79 +122,6 @@ export class Network {
     if (!queue) return;
     if (queue.length >= this.queue) queue.shift();
     queue.push({ ip, port: datagram.from, data: datagram.data });
-  }
-}
-
-/** What a `Ring` holds before its writer drops what does not fit: a few seconds of every player's datagrams. */
-const RING_BYTES = 1 << 22;
-
-/**
- * The players' datagrams on their way to the server's worker, in memory both share: the service
- * writes each frame a player's connection gives with the player's address, and the worker reads them
- * whenever its game reads, even while it runs without returning, when no message could reach it. One
- * writer, one reader. A record is the address, the length of the frame, and the frame; one that does
- * not fit is dropped, as the network drops a datagram.
- */
-export class Ring {
-  readonly #positions: Int32Array;
-  readonly #bytes: Uint8Array;
-
-  constructor(readonly buffer: SharedArrayBuffer = new SharedArrayBuffer(8 + RING_BYTES)) {
-    this.#positions = new Int32Array(buffer, 0, 2);
-    this.#bytes = new Uint8Array(buffer, 8);
-  }
-
-  /** Write the frame `framed` from the player at `ip`; answers whether there was room. */
-  write(ip: number, framed: Uint8Array): boolean {
-    return this.#put(ip, framed);
-  }
-
-  /** Each datagram written since the last read, in order, with the address of the player it is from. */
-  read(each: (ip: number, datagram: Datagram) => void): void {
-    const end = Atomics.load(this.#positions, 0) >>> 0;
-    let at = Atomics.load(this.#positions, 1) >>> 0;
-    while (at !== end) {
-      const header = this.#take(at, 8);
-      const view = new DataView(header.buffer);
-      const ip = view.getUint32(0);
-      const length = view.getUint32(4);
-      at = (at + 8) >>> 0;
-      const datagram = unframe(this.#take(at, length));
-      if (datagram) each(ip, datagram);
-      at = (at + length) >>> 0;
-    }
-    Atomics.store(this.#positions, 1, at | 0);
-  }
-
-  #put(ip: number, bytes: Uint8Array): boolean {
-    const at = Atomics.load(this.#positions, 0) >>> 0;
-    const read = Atomics.load(this.#positions, 1) >>> 0;
-    const size = 8 + bytes.length;
-    if (((at - read) >>> 0) + size > this.#bytes.length) return false;
-    const header = new Uint8Array(8);
-    const view = new DataView(header.buffer);
-    view.setUint32(0, ip);
-    view.setUint32(4, bytes.length);
-    this.#copyIn(at, header);
-    this.#copyIn((at + 8) >>> 0, bytes);
-    Atomics.store(this.#positions, 0, (at + size) | 0);
-    return true;
-  }
-
-  #copyIn(at: number, bytes: Uint8Array): void {
-    const start = at % this.#bytes.length;
-    const first = Math.min(bytes.length, this.#bytes.length - start);
-    this.#bytes.set(bytes.subarray(0, first), start);
-    this.#bytes.set(bytes.subarray(first), 0);
-  }
-
-  #take(at: number, length: number): Uint8Array {
-    const start = at % this.#bytes.length;
-    const first = Math.min(length, this.#bytes.length - start);
-    const out = new Uint8Array(length);
-    out.set(this.#bytes.subarray(start, start + first));
-    out.set(this.#bytes.subarray(0, length - first), first);
-    return out;
   }
 }
 

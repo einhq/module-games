@@ -12,10 +12,11 @@ import { assert, assertEquals } from '@std/assert';
 import type { Access, SocketConnection } from '@ein/client';
 import { ADMIN_ACCESS, type NodeVFS } from '@ein/testing';
 import { gamePath, type ServerInfo, SERVERS_ROOT } from '@games/api';
-import { GameServers, type HostedGame, relayEngine, type ServerEngine } from '@games/host';
+import { GameServers, type ServerEngine } from '@games/host';
 import { addressNumber, frame, MAX_DATAGRAM, RELAY_HEADER, RelayNetwork, unframe } from '@games/net';
+import { relayEngine } from '@games/relay';
 import { gameServers, moduleService, newId, readServer, serverPath, serverSocket, writeServer } from '@games/servers';
-import { addGame, ANNA, BO, fakeCommand, gameModule, householdVfs } from './fake-command.ts';
+import { addGame, ANNA, BO, fakeCommand, gameModule, householdVfs, installWorkers } from './fake-command.ts';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: Uint8Array) => new TextDecoder().decode(data);
@@ -80,11 +81,12 @@ async function relayLink(vfs: NodeVFS, info: ServerInfo, access: Access) {
 
 Deno.test({ name: 'GameServers runs relayed games over their socket nodes', sanitizeOps: false, sanitizeResources: false }, async (t) => {
   const { vfs, dispose } = await householdVfs();
+  await installWorkers(vfs);
   const service = fakeCommand(vfs, ADMIN_ACCESS, 'games-relay');
   const demo = `${await gameModule(vfs, 'blocks')}/demo`;
   await service.execute(`mkdir -p '${SERVERS_ROOT}/demo/left-from-before'`);
   const stopped = Promise.withResolvers<void>();
-  const running = new GameServers(service, () => Promise.resolve(['blocks']), relayEngine()).run(stopped.promise);
+  const running = new GameServers(service, () => Promise.resolve(['blocks']), relayEngine(service)).run(stopped.promise);
   try {
     await t.step("the game's servers folder is linked to from the game, emptied, and the service says it runs the module's games", async () => {
       await until('the folder emptied', async () => !(await exists(vfs, `${SERVERS_ROOT}/demo/left-from-before`)));
@@ -145,6 +147,16 @@ Deno.test({ name: 'GameServers runs relayed games over their socket nodes', sani
       assert(service.lines.some((line) => line.includes('anna-2 may not play')));
     });
 
+    await t.step('one refused in another thread hears why over their port', async () => {
+      const { port1, port2 } = new MessageChannel();
+      const network = new RelayNetwork((framed) => port2.postMessage(framed));
+      port2.onmessage = ({ data }) => network.receive(data);
+      await vfs.open(BO, serverSocket(info.servers, info.id), { mode: 'w', port: port1 });
+      const why = await network.seated.then(() => 'seated', (error) => String(error));
+      assertEquals(why, 'Error: the game has room for 3 players, and that many play');
+      port2.close();
+    });
+
     await t.step('a player who comes back has the address they had', async () => {
       await anna.connection.close();
       await anna.ended;
@@ -169,7 +181,7 @@ Deno.test({ name: 'GameServers runs relayed games over their socket nodes', sani
 });
 
 /**
- * An engine of a module's own, played against a server: it echoes each datagram to whoever sent it,
+ * An engine of a module's own, played against a server: it echoes each datagram over the port it came by,
  * says who plays by the addresses that sent anything, and fails to start on the map `missing` and
  * fails by itself on the map `crash`.
  */
@@ -177,19 +189,51 @@ const echoEngine: ServerEngine = {
   start(info, io) {
     if (info.map === 'missing') return Promise.reject(new Error('the game has no map missing'));
     const heard = new Set<number>();
-    const game: HostedGame = {
-      deliver(ip, framed) {
-        heard.add(ip);
-        const datagram = unframe(framed)!;
-        io.send(ip, frame(datagram.to, datagram.from, datagram.data));
-        io.status(info.map, [...heard].map((from, n) => ({ name: `player ${n + 1}`, frags: 0, address: `10.66.0.${from & 255}` })));
+    if (info.map === 'crash') setTimeout(() => io.ended('the engine ran out of memory'), 50);
+    return Promise.resolve({
+      carry(ip, port) {
+        port.onmessage = ({ data }) => {
+          heard.add(ip);
+          const datagram = unframe(data)!;
+          port.postMessage(frame(datagram.to, datagram.from, datagram.data));
+          io.status(info.map, [...heard].map((from, n) => ({ name: `player ${n + 1}`, frags: 0, address: `10.66.0.${from & 255}` })));
+        };
       },
       stop: () => undefined,
-    };
-    if (info.map === 'crash') setTimeout(() => io.ended('the engine ran out of memory'), 50);
-    return Promise.resolve(game);
+    });
   },
 };
+
+Deno.test({ name: 'GameServers hands a game each player over a port, a player in this thread too', sanitizeOps: false, sanitizeResources: false }, async () => {
+  const { vfs, dispose } = await householdVfs();
+  const service = fakeCommand(vfs, ADMIN_ACCESS, 'cards-server');
+  await gameModule(vfs, 'cards');
+  const stopped = Promise.withResolvers<void>();
+  const running = new GameServers(service, ['cards'], echoEngine).run(stopped.promise);
+  try {
+    const info = await host(vfs, 'cards', 'start');
+    assertEquals((await settled(vfs, info))?.state, 'running');
+    const path = serverSocket(info.servers, info.id);
+
+    const here = await vfs.open(BO, path, { mode: 'w' }) as SocketConnection;
+    await here.write(frame(27001, 26000, bytes('ping')));
+    const answer = unframe(await here.read(RELAY_HEADER + MAX_DATAGRAM))!;
+    assertEquals([answer.from, answer.to, text(answer.data)], [26000, 27001, 'ping']);
+    await here.close();
+
+    const { port1, port2 } = new MessageChannel();
+    const elsewhere = await vfs.open(BO, path, { mode: 'w', port: port1 }) as SocketConnection;
+    const heard = new Promise<Uint8Array>((resolve) => port2.onmessage = ({ data }) => resolve(data));
+    port2.postMessage(frame(27001, 26000, bytes('pong')));
+    assertEquals(text(unframe(await heard)!.data), 'pong');
+    await elsewhere.close();
+    port2.close();
+  } finally {
+    stopped.resolve();
+    await running;
+    await dispose();
+  }
+});
 
 Deno.test({ name: 'GameServers runs games against a server of the module', sanitizeOps: false, sanitizeResources: false }, async (t) => {
   const { vfs, dispose } = await householdVfs();

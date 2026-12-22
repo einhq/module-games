@@ -275,10 +275,8 @@ export default function GamesPage() {
                         coverUrl={coverUrl(game.cover)}
                         icon={<ModuleIcon module={moduleOf.get(game.module)} />}
                         badges={modules.length > 1 && <Badge size='xs' variant='light' color='gray'>{moduleOf.get(game.module)?.title ?? game.module}</Badge>}
-                        onClick={() => {
-                          const module = moduleOf.get(game.module);
-                          if (module) navigate(`${module.route}/${encodeURIComponent(game.id)}`, { state: gamesListState(location.search) });
-                        }}
+                        href={moduleOf.has(game.module) ? `${moduleOf.get(game.module)!.route}/${encodeURIComponent(game.id)}` : undefined}
+                        linkState={gamesListState(location.search)}
                       />
                     );
                     if (game.state !== 'installed' || !game.path) return card;

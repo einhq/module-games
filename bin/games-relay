@@ -2,14 +2,15 @@
 /** games-relay — the games-relay service: runs every relayed game until it is stopped. */
 import type { CmdReturn, Command } from '@ein/client';
 import { readModules } from '@games/catalog';
-import { GameServers, relayEngine } from '@games/host';
+import { GameServers } from '@games/host';
+import { relayEngine } from '@games/relay';
 
 const gamesRelay = async (cmd: Command): CmdReturn => {
   const stopped = new Promise<void>((resolve) => cmd.onInterrupt(resolve));
   await cmd.writeLn('games-relay: running the games hosted of the modules whose players play peer to peer');
   // The modules installed are asked again as the service runs: one installed later is relayed too.
   const relayed = async () => (await readModules(cmd)).modules.filter((module) => module.multiplayer?.transport === 'relay').map((module) => module.name);
-  await new GameServers(cmd, relayed, relayEngine()).run(stopped);
+  await new GameServers(cmd, relayed, relayEngine(cmd)).run(stopped);
   return 0;
 };
 
