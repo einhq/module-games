@@ -43,9 +43,6 @@ export const serverStop = (servers: string, id: string): string => `${serverPath
 /** Sticky and open to every account, as `/tmp` is: anyone makes a folder in it, and only its owner (or the administrator) removes it. */
 export const SHARED_FOLDER_MODE = 0o1777;
 
-/** How long a reader waits before it reads a `server.json` again that it caught while it was written. */
-const REREAD_MS = 150;
-
 /**
  * Why `user` may not host one more game beside `servers`, the games hosted now, or undefined when
  * they may: at most `HOSTED_EACH` of their own and `HOSTED_MOST` in all, a failed one not counted.
@@ -89,19 +86,14 @@ export async function gamePlaces(cmd: Command, module: GameModule): Promise<Game
 
 /**
  * A hosted game's `server.json`, in the servers folder `servers`, or undefined when it is not there
- * or cannot be read. Writing it empties it first, so one read empty or cut short is read once more a
- * moment later.
+ * or cannot be read, as before it is first written.
  */
 export async function readServer(cmd: Command, servers: string, id: string): Promise<ServerInfo | undefined> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, REREAD_MS));
-    try {
-      return JSON.parse(await readText(cmd, serverFile(servers, id))) as ServerInfo;
-    } catch {
-      if (!(await cmd.sys.vfs.exists(cmd.access, serverFile(servers, id)).catch(() => false))) return undefined;
-    }
+  try {
+    return JSON.parse(await readText(cmd, serverFile(servers, id))) as ServerInfo;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 /** Write a hosted game's `server.json`, in its servers folder (`info.servers`), made when it is not there yet; its folder must be. */
@@ -110,12 +102,7 @@ export async function writeServer(cmd: Command, info: ServerInfo): Promise<void>
   // Its writer's, whose it would not be in a game that is a file: what is made under a file is the file's owner's.
   const props = { tier: 'db' as const, mode: 0o644, uid: cmd.access.uid };
   await vfs.ensure(cmd.access, 'file', serverPath(info.servers, info.id), 'server.json', { props, attrs: { mimetype: 'application/json' } });
-  const handle = await vfs.open(cmd.access, serverFile(info.servers, info.id), { mode: 'w' });
-  try {
-    await handle.write(new TextEncoder().encode(JSON.stringify(info, null, 2) + '\n'));
-  } finally {
-    await handle.close();
-  }
+  await vfs.rewrite(cmd.access, serverFile(info.servers, info.id), () => `${JSON.stringify(info, null, 2)}\n`);
 }
 
 /** The modules whose games a service runs now: those with a folder in `SERVICES`. */

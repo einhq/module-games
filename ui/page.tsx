@@ -1413,6 +1413,7 @@ function StartDialog({ opened, game, spec, onClose, onStart }: {
           value={map}
           onChange={setMap}
           searchable
+          nothingFoundMessage='No map by that name'
           allowDeselect={false}
         />
       )}

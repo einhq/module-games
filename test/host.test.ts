@@ -10,7 +10,7 @@
  */
 import { assert, assertEquals } from '@std/assert';
 import type { Access, SocketConnection } from '@ein/client';
-import { ADMIN_ACCESS, type NodeVFS } from '@ein/testing';
+import { ADMIN_ACCESS, type NodeVFS, PATIENCE_MS } from '@ein/testing';
 import { gamePath, type ServerInfo, SERVERS_ROOT } from '@games/api';
 import { GameServers, type ServerEngine } from '@games/host';
 import { addressNumber, frame, MAX_DATAGRAM, RELAY_HEADER, RelayNetwork, unframe } from '@games/net';
@@ -22,7 +22,7 @@ const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: Uint8Array) => new TextDecoder().decode(data);
 
 /** Wait until `done` says yes; fails the test with `what` after a while. */
-async function until(what: string, done: () => Promise<boolean>, forMs = 10_000): Promise<void> {
+async function until(what: string, done: () => Promise<boolean>, forMs = PATIENCE_MS): Promise<void> {
   const end = Date.now() + forMs;
   while (!(await done())) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);

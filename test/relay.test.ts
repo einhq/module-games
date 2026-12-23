@@ -25,7 +25,8 @@ import {
   setRelayAddress,
   unrelayFrame,
 } from '@games/net';
-import { fakeCommand, householdVfs, installWorkers, put } from './fake-command.ts';
+import { fakeCommand, heldUntil, householdVfs, installWorkers, put } from './fake-command.ts';
+import { PATIENCE_MS } from '@ein/testing';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: Uint8Array) => new TextDecoder().decode(data);
@@ -73,7 +74,7 @@ Deno.test("the relay's word comes from the server's address, port 0 to port 0", 
 
 /** Wait until `done` says yes; fails the test with `what` after a while. */
 async function until(what: string, done: () => boolean): Promise<void> {
-  const end = Date.now() + 10_000;
+  const end = Date.now() + PATIENCE_MS;
   while (!done()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -240,19 +241,22 @@ Deno.test("players' datagrams are passed on while EiN's thread is held", async (
   // Two pages in a worker of their own: one sends the other a datagram, which it sends back, twenty times over.
   const pages = new Worker(
     URL.createObjectURL(
-      new Blob([`onmessage = ({ data: { anna, bo, there, back } }) => {
-        const waits = [];
-        let sent = 0;
-        const ask = () => { sent = performance.now(); anna.postMessage(there); };
+      new Blob([`onmessage = ({ data: { anna, bo, there, back, done } }) => {
+        let asked = false;
+        let answers = 0;
         const relayed = (data) => data.length === there.length;
-        bo.onmessage = ({ data }) => { if (relayed(data)) bo.postMessage(back); };
+        // Bo hears who plays as the relay seats them; a datagram to them before that goes nowhere.
+        bo.onmessage = ({ data }) => {
+          if (relayed(data)) return bo.postMessage(back);
+          if (asked) return;
+          asked = true;
+          anna.postMessage(there);
+          postMessage('asked');
+        };
         anna.onmessage = ({ data }) => {
           if (!relayed(data)) return;
-          waits.push(performance.now() - sent);
-          if (waits.length === 20) postMessage(waits); else ask();
+          if (++answers < 20) anna.postMessage(there); else Atomics.store(done, 0, 1);
         };
-        ask();
-        postMessage('asked');
       };`]),
     ),
     { type: 'module' },
@@ -265,14 +269,12 @@ Deno.test("players' datagrams are passed on while EiN's thread is held", async (
     game.seated?.(bo, 'bo');
     game.carry(bo, his.port2);
     const asked = Promise.withResolvers<void>();
-    const answered = Promise.withResolvers<number[]>();
-    pages.onmessage = ({ data }) => data === 'asked' ? asked.resolve() : answered.resolve(data);
+    pages.onmessage = () => asked.resolve();
+    const done = new Int32Array(new SharedArrayBuffer(4));
     const [there, back] = [relayFrame(bo, 5000, 5000, bytes('x')), relayFrame(anna, 5000, 5000, bytes('x'))];
-    pages.postMessage({ anna: hers.port1, bo: his.port1, there, back }, [hers.port1, his.port1]);
+    pages.postMessage({ done, anna: hers.port1, bo: his.port1, there, back }, [hers.port1, his.port1]);
     await asked.promise;
-    for (const until = performance.now() + 1000; performance.now() < until;);
-    const waits = await answered.promise;
-    assert(Math.max(...waits) < 500, `a datagram and its answer took ${Math.max(...waits)} ms`);
+    assert(heldUntil(done), "the datagrams and their answers came while EiN's thread was held");
   } finally {
     pages.terminate();
     await stop();

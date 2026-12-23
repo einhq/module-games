@@ -121,3 +121,12 @@ export function addGame(vfs: NodeVFS, module: string, path: string): void {
   listed.set(vfs, modules);
   modules.set(module, [...modules.get(module) ?? [], path]);
 }
+
+/** Milliseconds EiN's thread is held at most, for answers that never need it. */
+const HOLD_MS = 20_000;
+
+/** Holds this thread until `done` is set from another, and says whether it was. */
+export const heldUntil = (done: Int32Array): boolean => {
+  for (const until = performance.now() + HOLD_MS; performance.now() < until;) if (Atomics.load(done, 0)) return true;
+  return false;
+};

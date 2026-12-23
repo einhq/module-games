@@ -325,7 +325,7 @@ export class GameServers {
     const info = await readServer(this.cmd, game.servers, id);
     const running = this.#games.get(id);
     if (running) {
-      // A server.json read while it is written again (a player came or left) is empty: only a stop request, or the folder gone, stops the game.
+      // Only a stop request, nobody playing for long, or the folder gone (`#scan`) stops a game that runs.
       if (await this.cmd.sys.vfs.exists(this.cmd.access, serverStop(game.servers, id)).catch(() => false)) await this.#stop(running);
       else if (running.started && Date.now() - running.playedAt > EMPTY_MS) {
         await this.#log(`${id}: nobody has played for ${EMPTY_MS / 60_000} minutes`);

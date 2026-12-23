@@ -7,7 +7,7 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import type { ServerIo } from '../lib/host.ts';
 import { addressNumber, frame, unframe } from '../lib/net.ts';
 import { startWasmServer } from '../lib/wasm-server.ts';
-import { fakeCommand, householdVfs, installWorkers, put } from './fake-command.ts';
+import { fakeCommand, heldUntil, householdVfs, installWorkers, put } from './fake-command.ts';
 
 /**
  * A stand-in for a server's Emscripten glue: it takes the wasm as the glue does, writes its files
@@ -88,17 +88,27 @@ Deno.test('a server is started with its files and its command line, says who pla
 
 Deno.test("a player's datagrams go to the server and back over their port while EiN's thread is held, and stop as they leave", async () => {
   const { cmd, dispose } = await installed();
-  const io: ServerIo = { send() {}, log() {}, status() {}, ended() {} };
+  const gone = Promise.withResolvers<void>();
+  const io: ServerIo = {
+    send() {},
+    log() {},
+    status(_, players) {
+      if (players[0]?.address) gone.resolve();
+    },
+    ended() {},
+  };
   const game = await startWasmServer(cmd, server(['rover-server']), io);
-  // A page in a worker of its own: it sends a datagram as each answer comes and says how long the answers took.
+  // A page in a worker of its own: it sends a datagram as each answer comes, and sets `done` at the last.
   const page = new Worker(
     URL.createObjectURL(
-      new Blob([`onmessage = ({ data: { port, framed } }) => {
-        const waits = [];
-        let sent = 0;
-        port.onmessage = ({ data }) => { waits.push(performance.now() - sent); if (waits.length === 20) postMessage({ waits, last: data }); else ask(); };
-        const ask = () => { sent = performance.now(); port.postMessage(framed); };
-        ask();
+      new Blob([`onmessage = ({ data: { port, framed, done } }) => {
+        let answers = 0;
+        port.onmessage = ({ data }) => {
+          if (++answers < 20) return port.postMessage(framed);
+          postMessage(data);
+          Atomics.store(done, 0, 1);
+        };
+        port.postMessage(framed);
         postMessage('asked');
       };`]),
     ),
@@ -113,17 +123,18 @@ Deno.test("a player's datagrams go to the server and back over their port while 
     his.port1.onmessage = ({ data }) => heard.push(data);
 
     const asked = Promise.withResolvers<void>();
-    const answered = Promise.withResolvers<{ waits: number[]; last: Uint8Array }>();
+    const answered = Promise.withResolvers<Uint8Array>();
     page.onmessage = ({ data }) => data === 'asked' ? asked.resolve() : answered.resolve(data);
-    page.postMessage({ port: hers.port1, framed: frame(50000, 27960, new Uint8Array([1, 2])) }, [hers.port1]);
+    const done = new Int32Array(new SharedArrayBuffer(4));
+    page.postMessage({ done, port: hers.port1, framed: frame(50000, 27960, new Uint8Array([1, 2])) }, [hers.port1]);
     await asked.promise;
-    for (const until = performance.now() + 1000; performance.now() < until;);
-    const { waits, last } = await answered.promise;
-    assert(Math.max(...waits) < 500, `an answer took ${Math.max(...waits)} ms`);
-    assertEquals(unframe(last), { from: 27960, to: 50000, data: new Uint8Array([1, 2]) });
+    assert(heldUntil(done), "the answers came while EiN's thread was held");
+    assertEquals(unframe(await answered.promise), { from: 27960, to: 50000, data: new Uint8Array([1, 2]) });
     assertEquals(heard, [], "nobody hears another player's");
 
     game.left(bo);
+    // The news and their datagrams come over ports of their own, in no order between them.
+    await gone.promise;
     his.port1.postMessage(frame(50000, 27960, new Uint8Array([3])));
     await new Promise((resolve) => setTimeout(resolve, 100));
     assertEquals(heard, []);

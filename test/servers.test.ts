@@ -17,6 +17,7 @@ import {
   listServers,
   moduleService,
   newId,
+  readServer,
   seatOf,
   serverFile,
   serverPath,
@@ -145,6 +146,28 @@ Deno.test("a module's games are its game nodes, each with its servers folder in 
     assertEquals((await findServer(anna, 'k3x9', `${games}/tetris`))?.path, `${games}/tetris`);
     assertEquals((await listServers(anna, { module: 'roms' })).map((found) => found.id), ['k3x9']);
     assertEquals(seatOf((await findServer(anna, 'k3x9'))!).socket, `${games}/tetris/.servers/k3x9/socket`);
+  } finally {
+    await dispose();
+  }
+});
+
+Deno.test("a reader finds a hosted game's server.json as it was or as it is now while it is written again", async () => {
+  const { vfs, dispose } = await householdVfs();
+  try {
+    const anna = fakeCommand(vfs, ANNA);
+    const path = `${await gameModule(vfs, 'blocks')}/demo`;
+    await fakeCommand(vfs, ADMIN_ACCESS).execute(`mkdir -p '${gameServers(path)}'`);
+    await vfs.update(ADMIN_ACCESS, gameServers(path), { props: { mode: 0o777 } });
+    await vfs.create(ANNA, 'directory', gameServers(path), 'k3x9', { props: { mode: 0o755 } });
+    const demo = info('blocks', path, 'k3x9', '2026-11-27T18:00:00Z');
+    await writeServer(anna, demo);
+    // Readers that start one turn after another, so one of them reads at every point of the write.
+    const readAfter = async (turns: number) => {
+      for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+      return (await readServer(anna, demo.servers, demo.id))?.map;
+    };
+    const [, ...maps] = await Promise.all([writeServer(anna, { ...demo, map: 'end' }), ...Array.from({ length: 200 }, (_, turns) => readAfter(turns))]);
+    assertEquals([...new Set(maps)].sort(), ['end', 'start']);
   } finally {
     await dispose();
   }

@@ -5,6 +5,7 @@
  */
 import { assertEquals } from '@std/assert';
 import { keeper, screenshotName, screenshotsFolder } from '../ui/saves.ts';
+import { PATIENCE_MS } from '@ein/testing';
 
 Deno.test("a screenshot goes to the game's folder of the home's .games/.screenshots, named by its local time without spaces", () => {
   assertEquals(screenshotsFolder('wren', 'doom', 'doom2'), '/home/wren/.games/.screenshots/doom/doom2');
@@ -29,7 +30,7 @@ Deno.test('keeper reads each answer before the next write', async () => {
     keep({ files: [{ name: 'one.cfg', data: new Uint8Array(2016) }, { name: 'two.cfg', data: new Uint8Array(5138) }] });
     keep({ files: [{ name: 'save0.dsg', data: new Uint8Array(61384) }] });
     // The queue settles once both writes are kept, however busy the machine running the test is.
-    for (const until = Date.now() + 5000; events.length < 6 && Date.now() < until;) await new Promise((done) => setTimeout(done, 10));
+    for (const until = Date.now() + PATIENCE_MS; events.length < 6 && Date.now() < until;) await new Promise((done) => setTimeout(done, 10));
     assertEquals(errors, []);
     assertEquals(events, ['put one.cfg', 'read one.cfg', 'put two.cfg', 'read two.cfg', 'put save0.dsg', 'read save0.dsg']);
   } finally {
