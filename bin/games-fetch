@@ -4,8 +4,9 @@ import type { CmdReturn, Command } from '@ein/client';
 import { shq } from '@ein/client';
 import { readModule } from '@games/catalog';
 import { describeGames } from '@games/describe';
-import { dataFolder, gamePath, GAMES_DATA } from '@games/api';
-import { newGame } from '@games/nodes';
+import { dataFolder, type GameAttrs, gamePath, GAMES_DATA } from '@games/api';
+import { gameNodes, newGame } from '@games/nodes';
+import { fetchedGame } from '@games/offers';
 
 const gamesFetch = async (cmd: Command): CmdReturn => {
   const [name, id] = cmd.args.filter((arg) => !arg.startsWith('-'));
@@ -18,15 +19,29 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
   if (typeof module === 'string') return await fail(module, 2);
   const offer = module.offers?.find((each) => each.id === id);
   if (!offer) return await fail(`${name} offers no ${id}: ${(module.offers ?? []).map((each) => each.id).join(', ') || 'it offers nothing'}`, 2);
+  /** Why the offer is not fetched: a game of the module's is it already. */
+  const fetched = async () => {
+    const game = offer.data ? undefined : fetchedGame(await gameNodes(cmd, name), id);
+    return game && `there is a game ${game.name} already, ${game.path}`;
+  };
+  const already = await fetched();
+  if (already) return await fail(already);
   const run = async (line: string) => (await cmd.execute(line)).code === 0;
   // An offer without a release of its own the module fetches itself.
   if (!offer.url || !offer.sha256) {
     if (!module.fetch) return await fail(`${name} has no command that fetches ${id}`);
-    const result = await cmd.execute(`${module.fetch} ${shq(id)}`);
-    if (result.stdout) await cmd.write(result.stdout);
+    const result = await cmd.execute(`JSON_OUTPUT=0 ${module.fetch} ${shq(id)}`);
+    if (result.stdout && !cmd.json) await cmd.write(result.stdout);
     if (result.stderr) await cmd.writeError(result.stderr);
-    if (result.code === 0 && !offer.data && await cmd.sys.vfs.exists(cmd.access, gamePath(id))) await describeGames(cmd, [gamePath(id)]);
-    return result.code;
+    if (result.code !== 0) return result.code;
+    if (!offer.data) {
+      const [made] = await gameNodes(cmd, name, gamePath(id));
+      if (!made) return await fail(`${module.fetch} made no game ${gamePath(id)}`);
+      await cmd.sys.vfs.update<GameAttrs>(cmd.access, made.path, { attrs: { offer: id } });
+      await describeGames(cmd, [made.path]);
+    }
+    if (cmd.json) await cmd.writeJSON({ path: offer.data ? dataFolder(name) : gamePath(id) });
+    return 0;
   }
 
   // Fetched and unpacked in a hidden folder of the games' data, on disk, where EiN's /tmp would hold
@@ -37,10 +52,9 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
   const tidy = async () => {
     for (const path of [work, release]) if (await there(path)) await cmd.execute(`rm -r ${shq(path)}`);
   };
-  // What is kept goes into a new game named as the offer, or what is no game into the module's data folder.
+  // What is kept goes into a new game, or what is no game into the module's data folder.
   let folder = dataFolder(name);
   if (offer.data) await run(`mkdir -p ${shq(folder)}`);
-  else if (await there(gamePath(id))) return await fail(`there is a game ${id} already, ${gamePath(id)}`);
   await run(`mkdir -p ${shq(GAMES_DATA)}`);
   if (!await run(`curl -fLs -o ${shq(release)} ${shq(offer.url)}`)) {
     await tidy();
@@ -57,8 +71,15 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
     return await fail(`could not unpack ${offer.url}`);
   }
   if (!offer.data) {
+    // Fetched meanwhile by another, it is not made a second time.
+    const meanwhile = await fetched();
+    if (meanwhile) {
+      await tidy();
+      return await fail(meanwhile);
+    }
     try {
-      folder = await newGame(cmd, name, id);
+      // Two modules may offer a game by one id, and any game may have the name already.
+      folder = await newGame(cmd, name, id, { free: true, or: [`${name}-${id}`], attrs: { offer: id } });
     } catch (error) {
       await tidy();
       return await fail(error instanceof Error ? error.message : String(error));
@@ -87,7 +108,8 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
     }
   }
   if (!offer.data) await describeGames(cmd, [folder]);
-  await cmd.writeLn(`games-fetch: ${offer.title} is in ${folder}`);
+  if (cmd.json) await cmd.writeJSON({ path: folder });
+  else await cmd.writeLn(`games-fetch: ${offer.title} is in ${folder}`);
   return 0;
 };
 
@@ -95,15 +117,15 @@ gamesFetch.spec = {
   name: 'games-fetch',
   admin: true,
   effect: 'write' as const,
-  json: false,
   description:
-    "Fetch a free game a game module offers, as Download on the Games page does: its release is fetched, checked against its SHA-256 and, a zip, unpacked, and what the module keeps of it moved into a new game named as the offer in /archive/games, whose module's description is kept on it, or, for what is no game but what the module's games play on, into the module's data folder in /var/lib/games; readable by everyone when the offer is public. A game whose module fetches it itself is fetched with the module's own command",
+    "Fetch a free game a game module offers, as Download on the Games page does: its release is fetched, checked against its SHA-256 and, a zip, unpacked, and what the module keeps of it moved into a new game in /archive/games, named as the offer or, when another game has that name, as the module and the offer (rover-demo), whose module's description is kept on it, or, for what is no game but what the module's games play on, into the module's data folder in /var/lib/games; readable by everyone when the offer is public. A game whose module fetches it itself is fetched with the module's own command, which names it as the offer",
   args: [
     { name: 'module', type: 'string' as const, description: 'the game module, as games-list lists it' },
     { name: 'game', type: 'string' as const, description: "the game, by its id among the module's offers" },
   ],
   flags: [],
   examples: ['games-fetch rover demo'],
+  returns: "Where the game is, its path; for what is no game, the module's data folder.",
 };
 
 export default gamesFetch;

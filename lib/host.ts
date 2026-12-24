@@ -100,6 +100,13 @@ const CHUNK = RELAY_HEADER + MAX_DATAGRAM;
 /** Who may connect to a game's socket: every account, which the service, its owner, listens for. */
 const SOCKET_MODE = 0o666;
 
+/**
+ * Reads the shell setup of the administrator again, as a shell that opens does. The service is one
+ * command that runs on, with the `PATH` and settings of when it started: a module installed since
+ * has its commands and its settings in these files only.
+ */
+export const SHELL_SETUP = 'for f in /etc/bashrc /etc/bashrc.d/admin; do [ -r "$f" ] && source "$f" >/dev/null 2>&1; done; ';
+
 /** A seat being played from: its name, its address in the game, and the link its player plays over. */
 type Seat = { name: string; ip: number; connection: SocketConnection };
 
@@ -199,13 +206,14 @@ export class GameServers {
   /**
    * A module's games' servers folders, each open to every account and empty, since no game outlives
    * the service; told of what changes among the games; and its folder in `SERVICES`, which says the
-   * service runs its games.
+   * service runs its games, made last and none left from a service that ended without stopping.
    */
   async #prepareModule(module: string): Promise<void> {
     const vfs = this.cmd.sys.vfs;
+    await this.#remove(moduleService(module));
     const found = (await readModules(this.cmd)).modules.find((each) => each.name === module);
     if (!found) throw new Error(`${module} has no drop-in in /etc/games.d`);
-    const places = await gamePlaces(this.cmd, found);
+    const places = await gamePlaces(this.cmd, found, SHELL_SETUP);
     for (const game of places) {
       if (!(await this.#servers(game))) continue;
       await vfs.update(this.cmd.access, game.servers, { props: { mode: SHARED_FOLDER_MODE } });
@@ -219,7 +227,7 @@ export class GameServers {
     }, { pathPrefix: GAMES_ROOT });
     if (subscription) watched.subscription = subscription;
     this.#folders.set(module, watched);
-    if (!(await vfs.exists(this.cmd.access, moduleService(module)))) await vfs.create(this.cmd.access, 'directory', SERVICES, module, { props: { mode: 0o755 } });
+    await vfs.ensure(this.cmd.access, 'directory', SERVICES, module, { props: { mode: 0o755 } });
   }
 
   /** The service no longer runs `module`'s games: nothing more is heard of its folder, and its folder in `SERVICES` goes. */
@@ -300,7 +308,7 @@ export class GameServers {
     for (const [module, watched] of this.#folders) {
       if (!watched.places) {
         try {
-          watched.places = await gamePlaces(this.cmd, watched.module);
+          watched.places = await gamePlaces(this.cmd, watched.module, SHELL_SETUP);
         } catch (error) {
           // Its games are listed again at the next look; those it ran run on meanwhile.
           await this.#log(`${module}'s games were not listed: ${messageOf(error)}`);
@@ -525,8 +533,16 @@ export class GameServers {
     await running.listener?.close().catch(() => undefined);
   }
 
+  /**
+   * Remove what is at `path`, a link itself and never what it leads to, since anyone may put one in a
+   * servers folder. Not with a command: a service told to stop runs no more of them.
+   */
   async #remove(path: string): Promise<void> {
-    const result = await this.cmd.execute(`rm -r ${shq(path)}`);
-    if (result.code !== 0 && await this.cmd.sys.vfs.exists(this.cmd.access, path).catch(() => false)) await this.#log(`${path} not removed: ${result.stderr.trim()}`);
+    const vfs = this.cmd.sys.vfs;
+    try {
+      await vfs.unlink(this.cmd.access, path, path.slice(0, path.lastIndexOf('/')), { recursive: true, readlink: true });
+    } catch (error) {
+      if (await vfs.exists(this.cmd.access, path).catch(() => false)) await this.#log(`${path} not removed: ${messageOf(error)}`);
+    }
   }
 }

@@ -27,7 +27,17 @@ import { fileUrl, formatBytes, shq } from '@ein/ui/lib';
 import { currentUser, execCommand, heldLinks, notify } from '@ein/ui/signals';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { type GameEntry, type GameModule, type GamesCatalog, HOSTED_EACH, MATCH_LIMIT_MOST, MATCH_LIMITS, type MultiplayerSpec, type ServerInfo } from '../lib/api.ts';
+import {
+  type GameEntry,
+  type GameModule,
+  gameName,
+  type GamesCatalog,
+  HOSTED_EACH,
+  MATCH_LIMIT_MOST,
+  MATCH_LIMITS,
+  type MultiplayerSpec,
+  type ServerInfo,
+} from '../lib/api.ts';
 import { type GameAdapter, type Progress as StartProgress, quitted, type RunningGame, type Sound } from './adapter.ts';
 import { useGameInput } from './input.ts';
 import { KEYS_PANEL_MAX, KEYS_PANEL_MIN, KEYS_PANEL_MIN_HEADER, KeysDialog, KeysPanel, useKeyboard, useWidth } from './keys.tsx';
@@ -265,14 +275,17 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     if (!game || !fetchable(module, game.id)) return;
     setFetching(true);
     try {
-      await execCommand(fetchCommand(adapter.module, game.id));
+      const { path } = await execCommand<{ path: string }>(fetchCommand(adapter.module, game.id));
+      // The game's page is by its name, which is another than the offer's when that was taken.
+      const name = gameName(path);
+      if (name && name !== game.id) navigate(`${module!.route}/${encodeURIComponent(name)}`, { replace: true, state: location.state });
     } catch (error) {
       failed(`${game.title} was not downloaded`)(error);
     } finally {
       setFetching(false);
       refresh();
     }
-  }, [adapter.module, game, module, refresh]);
+  }, [adapter.module, game, module, refresh, navigate, location.state]);
 
   // Done with the game: `ended` when it has ended itself, Quit included, and wrote its settings
   // then if it could. Otherwise the player's settings are kept as Quit keeps them, while the game is

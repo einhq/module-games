@@ -13,6 +13,8 @@
 export type GameAttrs = {
   /** The game module that plays it, by its name. */
   module?: string;
+  /** The offer of its module's it was fetched as (`Offer.id`), whatever the game is named. */
+  offer?: string;
   /** Its title, as it is shown and found by name. */
   name?: string;
   genre?: string;
@@ -246,9 +248,10 @@ export type Offer = {
   url?: string;
   sha256?: string;
   /**
-   * What of the release is kept: each a file or a folder, by its path in the game made of it, named
-   * as the offer (`to`), and, from a zip, its path in the zip (`from`); without `from`, the release
-   * itself, whole. It is offered while there is no game of the module by its name.
+   * What of the release is kept: each a file or a folder, by its path in the game made of it (`to`),
+   * and, from a zip, its path in the zip (`from`); without `from`, the release itself, whole. The game
+   * is named as the offer, or, while another game has that name, `<module>-<id>`; it is offered while
+   * the module has no game fetched as it (`GameAttrs.offer`) or by its name.
    */
   keep: { from?: string; to: string }[];
   /**

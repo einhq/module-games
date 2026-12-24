@@ -1,7 +1,8 @@
 /**
  * The free games a module's drop-in offers: an offer is read whole or the drop-in is wrong, and a
- * module's list answers each that is not there yet as an offered game: a game by its name in
- * /archive/games, what is no game by its first kept path in the module's data folder.
+ * module's list answers each that is not there yet as an offered game: a game by what the module's
+ * own games were fetched as, or by their names, what is no game by its first kept path in the
+ * module's data folder.
  */
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
@@ -57,7 +58,7 @@ Deno.test('an offer that is wrong makes the drop-in wrong', () => {
   assertEquals(readDropIn('rover', { ...DROP_IN, offers: [OFFERS[0], OFFERS[0]] }), 'offers: demo is offered twice');
 });
 
-Deno.test("a module's list offers each game there is no game of by its name, and data whose first kept path is not there", async () => {
+Deno.test("a module's list offers each game the module has no game of, and data whose first kept path is not there", async () => {
   const { vfs, dispose } = await householdVfs();
   try {
     const admin = fakeCommand(vfs);
@@ -71,6 +72,11 @@ Deno.test("a module's list offers each game there is no game of by its name, and
     const offered = await offeredGames(admin, 'rover');
     assertEquals(offered.map((game) => [game.id, game.state, game.download, game.genre]), [['engine', 'offered', 900, undefined], ['classic', 'offered', 4000, 'Shooter']]);
     assertEquals(await offeredGames(admin, 'nothing'), []);
+    // Another module's game by an offer's name is not the offer's; one of the module's fetched as it is, by any name.
+    await vfs.ensure(ADMIN_ACCESS, 'game', '/archive/games', 'classic', { attrs: { module: 'lander' } });
+    assertEquals((await offeredGames(admin, 'rover')).map((game) => game.id), ['engine', 'classic']);
+    await vfs.ensure(ADMIN_ACCESS, 'game', '/archive/games', 'Old Rover', { attrs: { module: 'rover', offer: 'classic' } });
+    assertEquals((await offeredGames(admin, 'rover')).map((game) => game.id), ['engine']);
   } finally {
     await dispose();
   }

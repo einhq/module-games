@@ -12,7 +12,7 @@ import { assert, assertEquals } from '@std/assert';
 import type { Access, SocketConnection } from '@ein/client';
 import { ADMIN_ACCESS, type NodeVFS, PATIENCE_MS } from '@ein/testing';
 import { gamePath, type ServerInfo, SERVERS_ROOT } from '@games/api';
-import { GameServers, type ServerEngine } from '@games/host';
+import { GameServers, type ServerEngine, SHELL_SETUP } from '@games/host';
 import { addressNumber, frame, MAX_DATAGRAM, RELAY_HEADER, RelayNetwork, unframe } from '@games/net';
 import { relayEngine } from '@games/relay';
 import { gameServers, moduleService, newId, readServer, serverPath, serverSocket, writeServer } from '@games/servers';
@@ -85,13 +85,22 @@ Deno.test({ name: 'GameServers runs relayed games over their socket nodes', sani
   const service = fakeCommand(vfs, ADMIN_ACCESS, 'games-relay');
   const demo = `${await gameModule(vfs, 'blocks')}/demo`;
   await service.execute(`mkdir -p '${SERVERS_ROOT}/demo/left-from-before'`);
+  await service.execute(`mkdir -p '/archive/letters/summer'`);
+  await vfs.create(ADMIN_ACCESS, 'softlink', `${SERVERS_ROOT}/demo`, 'a-link', { props: { mode: 0o777, softlink: '/archive/letters' } });
   const stopped = Promise.withResolvers<void>();
   const running = new GameServers(service, () => Promise.resolve(['blocks']), relayEngine(service)).run(stopped.promise);
   try {
     await t.step("the game's servers folder is linked to from the game, emptied, and the service says it runs the module's games", async () => {
       await until('the folder emptied', async () => !(await exists(vfs, `${SERVERS_ROOT}/demo/left-from-before`)));
+      await until('a link in it to go', async () => (await vfs.children(ADMIN_ACCESS, `${SERVERS_ROOT}/demo`)).length === 0);
+      assert(await exists(vfs, '/archive/letters/summer'), 'what the link led to stays');
       assertEquals((await vfs.get(ADMIN_ACCESS, gameServers(demo), { follow: false })).props.softlink, `${SERVERS_ROOT}/demo`);
       await until("the module's folder in the services folder", () => exists(vfs, moduleService('blocks')));
+    });
+
+    await t.step("the module's list command runs with the shell setup as it is now", () => {
+      const listed = service.scripts.filter((script) => script.includes('blocks-games'));
+      assert(listed.length > 0 && listed.every((script) => script.startsWith(SHELL_SETUP)), listed.join('\n'));
     });
 
     await t.step('a game added since gets a servers folder open to everyone', async () => {

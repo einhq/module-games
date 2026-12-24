@@ -273,16 +273,18 @@ export function readEntry(raw: unknown): GameEntry | string {
  * The games of `module`, as its list command answers them run as the caller in JSON mode, each as
  * it answered it (`raw`, with all the module's own page needs) and as a `GameEntry`; with `path`,
  * only the game at that path, which the command is given. Entries that are not games, or repeat an
- * id, are left out and said in `problems`. Throws when the command fails or does not answer a list.
+ * id, are left out and said in `problems`. `setup` is shell run before the command, in the same
+ * subshell. Throws when the command fails or does not answer a list.
  */
 export async function moduleGames(
   cmd: Command,
   module: GameModule,
   problems: string[] = [],
   path?: string,
+  setup = '',
 ): Promise<{ entry: GameEntry; raw: Record<string, unknown> }[]> {
   const command = path === undefined ? module.list : `${module.list} ${shq(path)}`;
-  const result = await cmd.execute(`JSON_OUTPUT=1 ${command}`);
+  const result = await cmd.execute(`${setup}JSON_OUTPUT=1 ${command}`);
   if (result.code !== 0) throw new Error(`${module.list} failed: ${result.stderr.trim() || `exit status ${result.code}`}`);
   let answer: unknown;
   try {
@@ -301,9 +303,9 @@ export async function moduleGames(
   return games;
 }
 
-/** The games of `module` as `GameEntry`s, as its list command answers them (`moduleGames`). */
-export async function listGames(cmd: Command, module: GameModule, problems: string[] = []): Promise<GameEntry[]> {
-  return (await moduleGames(cmd, module, problems)).map((game) => game.entry);
+/** The games of `module` as `GameEntry`s, as its list command answers them, run after `setup` (`moduleGames`). */
+export async function listGames(cmd: Command, module: GameModule, problems: string[] = [], setup = ''): Promise<GameEntry[]> {
+  return (await moduleGames(cmd, module, problems, undefined, setup)).map((game) => game.entry);
 }
 
 /** `games` in the order of the Games page: installed first, then by their module's title, then by their own. */

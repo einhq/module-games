@@ -33,21 +33,23 @@ export async function gameNodes(cmd: Command, module: string, path?: string): Pr
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** `name`, or the first of `name (2)`, `name (3)` … that no node under `GAMES_ROOT` has. */
-async function freeGameName(cmd: Command, name: string): Promise<string> {
+/** The first of `names` that no node under `GAMES_ROOT` has, or else of `name (2)`, `name (3)` … after the last of them. */
+async function freeGameName(cmd: Command, names: readonly string[]): Promise<string> {
   const taken = new Set((await cmd.sys.vfs.children(cmd.access, GAMES_ROOT).catch(() => [])).map((child) => child.name));
-  if (!taken.has(name)) return name;
+  const free = names.find((name) => !taken.has(name));
+  if (free !== undefined) return free;
+  const name = names[names.length - 1];
   for (let n = 2;; n++) {
     if (!taken.has(`${name} (${n})`)) return `${name} (${n})`;
   }
 }
 
 /**
- * Make a game of `module` named `name`, or the first free name after it (`free`), and answer its
- * path. Without `free`, a node at the name already is an error.
+ * Make a game of `module` named `name`, or the first free name after it (`free`; one of `or`
+ * before a numbered one), and answer its path. Without `free`, a node at the name already is an error.
  */
-export async function newGame(cmd: Command, module: string, name: string, opts: { free?: boolean; attrs?: GameAttrs } = {}): Promise<string> {
-  const chosen = opts.free ? await freeGameName(cmd, name) : name;
+export async function newGame(cmd: Command, module: string, name: string, opts: { free?: boolean; or?: string[]; attrs?: GameAttrs } = {}): Promise<string> {
+  const chosen = opts.free ? await freeGameName(cmd, [name, ...opts.or ?? []]) : name;
   if (!gameName(gamePath(chosen))) throw new Error(`${name} is not a game's name`);
   await cmd.sys.vfs.create(cmd.access, GAME_TYPE, GAMES_ROOT, chosen, { attrs: { ...opts.attrs, module }, props: { mode: GAME_MODE } });
   return gamePath(chosen);

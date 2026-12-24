@@ -76,9 +76,9 @@ async function foldersIn(cmd: Command, path: string): Promise<string[]> {
   return children.filter((child) => child.node.type === 'directory').map((child) => child.name);
 }
 
-/** The games of `module` that can be hosted, as its list command answers them, with their servers folders. */
-export async function gamePlaces(cmd: Command, module: GameModule): Promise<GamePlace[]> {
-  return (await listGames(cmd, module))
+/** The games of `module` that can be hosted, as its list command answers them, run after `setup` (`moduleGames`), with their servers folders. */
+export async function gamePlaces(cmd: Command, module: GameModule, setup = ''): Promise<GamePlace[]> {
+  return (await listGames(cmd, module, [], setup))
     .filter((game) => game.state === 'installed' && game.hostable && game.path)
     .map((game) => ({ path: game.path!, servers: gameServers(game.path!) }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);

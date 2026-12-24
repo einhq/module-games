@@ -1,14 +1,15 @@
 /**
  * A command on an in-memory VFS, for testing what runs as one without a shell: the services and the
  * games' servers folders. Its `execute` runs the lines they run: `mkdir -p` and `rm -r` of a quoted
- * path, and a game module's list command, which answers the games `gameModule` and `addGame` made,
- * or with a quoted path the one there.
+ * path, and a game module's list command, after `SHELL_SETUP` or alone, which answers the games
+ * `gameModule` and `addGame` made, or with a quoted path the one there.
  */
 import type { Access, Command } from '@ein/client';
 import { ADMIN_ACCESS, createTestVfs, type NodeVFS } from '@ein/testing';
 import { GAME_TYPE, gamePath, GAMES_ROOT } from '@games/api';
+import { SHELL_SETUP } from '@games/host';
 
-export type FakeCommand = Command & { lines: string[] };
+export type FakeCommand = Command & { lines: string[]; scripts: string[] };
 
 /** The games of each game module made on a VFS, by the module's name: their paths, in the order they were made. */
 const listed = new WeakMap<NodeVFS, Map<string, string[]>>();
@@ -21,10 +22,13 @@ const listOf = (vfs: NodeVFS, module: string) =>
 export const ANNA: Access = { uid: 2001, gid: 100, gids: [100] };
 export const BO: Access = { uid: 2002, gid: 100, gids: [100] };
 
-/** A command `name` acting with `access` on `vfs`, as `user`; what it writes is kept in `lines`. */
+/** A command `name` acting with `access` on `vfs`, as `user`; what it writes is kept in `lines`, what it runs in `scripts`. */
 export function fakeCommand(vfs: NodeVFS, access: Access = ADMIN_ACCESS, name = 'games-relay', user = 'admin'): FakeCommand {
   const lines: string[] = [];
-  const execute = async (script: string) => {
+  const scripts: string[] = [];
+  const execute = async (line: string) => {
+    scripts.push(line);
+    const script = line.startsWith(SHELL_SETUP) ? line.slice(SHELL_SETUP.length) : line;
     const list = /^JSON_OUTPUT=1 (\S+)-games(?: '([^']*)')?$/.exec(script);
     if (list) return { code: 0, stdout: JSON.stringify(listOf(vfs, list[1]).filter((game) => list[2] === undefined || game.path === list[2])), stderr: '' };
     const match = /^(mkdir -p|rm -r) '([^']*)'$/.exec(script);
@@ -53,6 +57,7 @@ export function fakeCommand(vfs: NodeVFS, access: Access = ADMIN_ACCESS, name = 
     env: { USER: user },
     json: false,
     lines,
+    scripts,
     execute,
     writeLn: (line: string) => Promise.resolve(void lines.push(line)),
     writeError: (line: string) => Promise.resolve(void lines.push(line)),
@@ -72,15 +77,10 @@ export async function put(vfs: NodeVFS, path: string, data: Uint8Array): Promise
   }
 }
 
-/**
- * The games module's code its workers run, where they are started from. A test checks the types of
- * what a worker imports too, and a worker's code has nothing beside it to find its own by: these come
- * without, and are checked as the module's files instead.
- */
+/** The games module's code its workers run, where they are started from. */
 export async function installWorkers(vfs: NodeVFS): Promise<void> {
   for (const name of ['net.ts', 'peers.ts', 'relay-worker.ts', 'wasm-server-worker.ts']) {
-    const code = await Deno.readTextFile(new URL(`../lib/${name}`, import.meta.url));
-    await put(vfs, `/usr/modules/games/lib/${name}`, new TextEncoder().encode(`// @ts-nocheck\n${code.replace(/^import type .*$/gm, '')}`));
+    await put(vfs, `/usr/modules/games/lib/${name}`, await Deno.readFile(new URL(`../lib/${name}`, import.meta.url)));
   }
 }
 
