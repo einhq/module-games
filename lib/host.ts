@@ -6,7 +6,8 @@
  * 'relay'`) with `relayEngine` (`relay.ts`), which runs no game and passes each player's datagrams to the others.
  *
  * `GameServers` keeps a servers folder in each game of its modules that can be hosted
- * (`gameServers`), a folder or a file, open to every account, and watches them: the games are those
+ * (`gameServers`), a folder or a file, open to every account, and watches them, in `SERVERS_ROOT`
+ * itself and never through the game's link, which whoever may write in the game can replace: the games are those
  * the module's list command answers, asked again when anything in the module's folder but a hosted
  * game changes. A game whose `server.json` says `starting` is started, one with
  * a stop request (`serverStop`) or whose folder has gone is stopped, one nobody has played for five
@@ -25,15 +26,18 @@ import type { ServerInfo, ServerPlayer } from './api.ts';
 import { addressNumber, addressText, MAX_DATAGRAM, playerAddress, RELAY_HEADER } from './net.ts';
 import type { GameModule } from './api.ts';
 import { readModules } from './catalog.ts';
-import { gameName, GAMES_ROOT, SERVERS_ROOT } from './api.ts';
+import { gameName, gamePath, GAMES_ROOT, SERVERS_ROOT } from './api.ts';
 import {
+  ADMIN_UID,
   type GamePlace,
   gamePlaces,
+  hostedFolder,
   messageOf,
   moduleService,
   readServer,
   serverPath,
   SERVERS_FOLDER,
+  serversLinked,
   serverSocket,
   serverStop,
   SERVICES,
@@ -111,7 +115,7 @@ export const SHELL_SETUP = 'for f in /etc/bashrc /etc/bashrc.d/admin; do [ -r "$
 type Seat = { name: string; ip: number; connection: SocketConnection };
 
 /**
- * A game the service runs: its module and the servers folder of the game it is of, its engine's game
+ * A game the service runs: its module and the folder in `SERVERS_ROOT` of the game it is of, its engine's game
  * once it runs, the listener on its socket, the seats played from now by address, the address each seat's
  * name has had, when someone last played, and the last write of its `server.json`, which the next
  * waits for.
@@ -119,7 +123,7 @@ type Seat = { name: string; ip: number; connection: SocketConnection };
 type Running = {
   id: string;
   module: string;
-  servers: string;
+  folder: string;
   info: ServerInfo;
   hosted?: HostedGame;
   started: boolean;
@@ -153,8 +157,8 @@ export class GameServers {
   readonly #listModules?: () => Promise<string[]>;
   /** The modules whose games it runs, by name. */
   readonly #folders = new Map<string, Watched>();
-  /** Servers folders that could not be made, said once. */
-  readonly #unmade = new Set<string>();
+  /** The `.servers` of games passed over, each said once. */
+  readonly #unused = new Set<string>();
   #modules = new Set<string>();
   #modulesAt = 0;
   #scanning?: Promise<void>;
@@ -215,9 +219,14 @@ export class GameServers {
     if (!found) throw new Error(`${module} has no drop-in in /etc/games.d`);
     const places = await gamePlaces(this.cmd, found, SHELL_SETUP);
     for (const game of places) {
-      if (!(await this.#servers(game))) continue;
-      await vfs.update(this.cmd.access, game.servers, { props: { mode: SHARED_FOLDER_MODE } });
-      for (const child of await vfs.children(this.cmd.access, game.servers)) await this.#remove(serverPath(game.servers, child.name));
+      const folder = await this.#servers(game);
+      if (!folder) continue;
+      try {
+        await vfs.update(this.cmd.access, folder, { props: { mode: SHARED_FOLDER_MODE } });
+        for (const child of await vfs.children(this.cmd.access, folder)) await this.#remove(serverPath(folder, child.name));
+      } catch (error) {
+        await this.#log(`${folder} not emptied: ${messageOf(error)}`);
+      }
     }
     const watched: Watched = { module: found, places };
     // A game added, changed or gone is listed again; a hosted game's comings and goings are only looked over.
@@ -239,26 +248,55 @@ export class GameServers {
 
   /**
    * The servers folder of `game`, made when it is not there, as for a game added since: its folder
-   * in `SERVERS_ROOT`, open to every account, and the softlink in the game that leads to it, made as
-   * the administrator so a share link to the game reaches the sockets in it. Answers whether it is there.
+   * in `SERVERS_ROOT`, open to every account, with the softlink in the game that leads to it.
+   * Undefined for a game passed over, which is said once: its `.servers` is something else.
    */
-  async #servers(game: GamePlace): Promise<boolean> {
+  async #servers(game: GamePlace): Promise<string | undefined> {
     const vfs = this.cmd.sys.vfs;
-    if (await vfs.exists(this.cmd.access, game.servers).catch(() => false)) return true;
     try {
-      const name = gameName(game.path);
-      if (!name) throw new Error(`${game.path} is no game in ${GAMES_ROOT}`);
-      await vfs.ensure(this.cmd.access, 'directory', SERVERS_ROOT, name, { props: { mode: SHARED_FOLDER_MODE } });
-      if (!(await vfs.exists(this.cmd.access, game.servers, { follow: false }).catch(() => false))) {
-        await vfs.create(this.cmd.access, 'softlink', game.path, SERVERS_FOLDER, { props: { mode: 0o777, softlink: `${SERVERS_ROOT}/${name}` } });
+      const folder = hostedFolder(game.path);
+      if (!folder) throw new Error(`${game.path} is no game in ${GAMES_ROOT}`);
+      if (!(await vfs.exists(this.cmd.access, folder))) {
+        await vfs.ensure(this.cmd.access, 'directory', SERVERS_ROOT, folder.slice(SERVERS_ROOT.length + 1), { props: { mode: SHARED_FOLDER_MODE } });
       }
-      this.#unmade.delete(game.servers);
-      return true;
+      if (!(await serversLinked(this.cmd, game.path))) await this.#link(game, folder);
+      this.#unused.delete(game.servers);
+      return folder;
     } catch (error) {
-      if (!this.#unmade.has(game.servers)) await this.#log(`${game.servers} not made: ${messageOf(error)}`);
-      this.#unmade.add(game.servers);
-      return false;
+      if (!this.#unused.has(game.servers)) await this.#log(`does not run the games hosted of ${game.path}: ${messageOf(error)}`);
+      this.#unused.add(game.servers);
+      return undefined;
     }
+  }
+
+  /**
+   * Make `game`'s softlink to `folder`, as the administrator so a share link to the game reaches the
+   * sockets in it, in place of someone else's to the same folder, or one that came with the game from another name. Anything else there is
+   * someone's own, and stays.
+   */
+  async #link(game: GamePlace, folder: string): Promise<void> {
+    const vfs = this.cmd.sys.vfs;
+    if (await vfs.exists(this.cmd.access, game.servers, { readlink: true })) {
+      if (!(await this.#replaceable(game, folder))) throw new Error(`${game.servers} is not the softlink to ${folder}; the service makes it once what is there is removed`);
+      await vfs.unlink(this.cmd.access, game.servers, game.path, { readlink: true });
+    }
+    // The administrator's by name: what is made under a file, as in a game that is one, is its owner's.
+    await vfs.create(this.cmd.access, 'softlink', game.path, SERVERS_FOLDER, { props: { mode: 0o777, uid: ADMIN_UID, softlink: folder } });
+  }
+
+  /**
+   * Whether `game`'s `.servers` leads to its own servers folder `folder`, or to that of another name, as after the game was
+   * renamed or copied: one of a game that is gone, or is another. Not when that name is this same
+   * game's too, which is hosted by one of its names.
+   */
+  async #replaceable(game: GamePlace, folder: string): Promise<boolean> {
+    const vfs = this.cmd.sys.vfs;
+    const { softlink } = (await vfs.get(this.cmd.access, game.servers, { readlink: true })).props;
+    if (softlink === folder) return true;
+    const other = softlink?.startsWith(`${SERVERS_ROOT}/`) ? gamePath(softlink.slice(SERVERS_ROOT.length + 1)) : undefined;
+    if (!other || !gameName(other)) return false;
+    if (!(await vfs.exists(this.cmd.access, other))) return true;
+    return (await vfs.get(this.cmd.access, other)).id !== (await vfs.get(this.cmd.access, game.path)).id;
   }
 
   /** Ask which modules to run the games of, and make or take away their folders. */
@@ -317,46 +355,47 @@ export class GameServers {
         }
       }
       for (const game of watched.places) {
-        if (!(await this.#servers(game))) continue;
-        const children = await vfs.children(this.cmd.access, game.servers).catch(() => []);
+        const folder = await this.#servers(game);
+        if (!folder) continue;
+        const children = await vfs.children(this.cmd.access, folder).catch(() => []);
         for (const id of children.filter((child) => child.node.type === 'directory').map((child) => child.name)) {
           seen.add(id);
-          await this.#look(module, game, id);
+          await this.#look(module, game, folder, id);
         }
       }
     }
     for (const running of [...this.#games.values()]) if (!seen.has(running.id)) await this.#stop(running);
   }
 
-  /** What the game `id` in the servers folder of `module`'s game `game` needs: to start, to stop, or to go. */
-  async #look(module: string, game: GamePlace, id: string): Promise<void> {
-    const info = await readServer(this.cmd, game.servers, id);
+  /** What the game `id` in `folder`, the servers folder of `module`'s game `game`, needs: to start, to stop, or to go. */
+  async #look(module: string, game: GamePlace, folder: string, id: string): Promise<void> {
+    const info = await readServer(this.cmd, folder, id);
     const running = this.#games.get(id);
     if (running) {
       // Only a stop request, nobody playing for long, or the folder gone (`#scan`) stops a game that runs.
-      if (await this.cmd.sys.vfs.exists(this.cmd.access, serverStop(game.servers, id)).catch(() => false)) await this.#stop(running);
+      if (await this.cmd.sys.vfs.exists(this.cmd.access, serverStop(folder, id)).catch(() => false)) await this.#stop(running);
       else if (running.started && Date.now() - running.playedAt > EMPTY_MS) {
         await this.#log(`${id}: nobody has played for ${EMPTY_MS / 60_000} minutes`);
         await this.#stop(running);
       }
     } else if (info?.state === 'starting' && info.id === id && info.module === module && info.path === game.path && info.servers === game.servers) {
-      void this.#start(module, game, id, info);
+      void this.#start(module, folder, id, info);
     } else if (info?.state !== 'failed' || Date.now() - (this.#failedAt.get(id) ?? Date.parse(info.startedAt)) > FAILED_MS) {
       // Stopped, failed a while ago, left from before, or not a game at all; a folder without its server.json yet is given a while.
-      const born = info ? 0 : (await this.cmd.sys.vfs.get(this.cmd.access, serverPath(game.servers, id)).catch(() => undefined))?.props.birthtime.timestamp ?? 0;
+      const born = info ? 0 : (await this.cmd.sys.vfs.get(this.cmd.access, serverPath(folder, id)).catch(() => undefined))?.props.birthtime.timestamp ?? 0;
       if (Date.now() - born > FAILED_MS) {
         this.#failedAt.delete(id);
-        await this.#remove(serverPath(game.servers, id));
+        await this.#remove(serverPath(folder, id));
       }
     }
   }
 
-  /** Start the game `info` asks for with the engine, then listen on its socket. */
-  async #start(module: string, game: GamePlace, id: string, info: ServerInfo): Promise<void> {
+  /** Start the game `info` asks for, whose own folder is in `folder`, with the engine, then listen on its socket. */
+  async #start(module: string, folder: string, id: string, info: ServerInfo): Promise<void> {
     const running: Running = {
       id,
       module,
-      servers: game.servers,
+      folder,
       info,
       started: false,
       seats: new Map(),
@@ -400,7 +439,7 @@ export class GameServers {
       this.#games.delete(id);
       this.#failedAt.set(id, Date.now());
       await this.#log(`${id}: did not start: ${messageOf(error)}`);
-      await writeServer(this.cmd, { ...info, state: 'failed', error: messageOf(error) }).catch(() => undefined);
+      await writeServer(this.cmd, { ...info, state: 'failed', error: messageOf(error) }, folder).catch(() => undefined);
     } finally {
       clearTimeout(timeout);
     }
@@ -409,7 +448,7 @@ export class GameServers {
   /** Write the game's `server.json` as `running.info` has it, after the write before; none once the game is gone. */
   #write(running: Running): Promise<void> {
     running.writing = running.writing.then(async () => {
-      if (this.#games.get(running.id) === running) await writeServer(this.cmd, running.info);
+      if (this.#games.get(running.id) === running) await writeServer(this.cmd, running.info, running.folder);
     }).catch((error) => this.#log(`${running.id}: server.json not written: ${messageOf(error)}`));
     return running.writing;
   }
@@ -431,8 +470,8 @@ export class GameServers {
   /** Make the game's socket and listen on it, seating each player who connects until the listener closes. */
   async #listen(running: Running): Promise<void> {
     const vfs = this.cmd.sys.vfs;
-    const path = serverSocket(running.servers, running.id);
-    await vfs.create(this.cmd.access, 'socket', serverPath(running.servers, running.id), 'socket', { props: { mode: SOCKET_MODE } });
+    const path = serverSocket(running.folder, running.id);
+    await vfs.create(this.cmd.access, 'socket', serverPath(running.folder, running.id), 'socket', { props: { mode: SOCKET_MODE } });
     const listener = await vfs.open(this.cmd.access, path, { mode: 'r' });
     if (!isSocketListener(listener)) {
       await listener.close();
@@ -510,7 +549,7 @@ export class GameServers {
     await this.#end(running);
     this.#failedAt.set(running.id, Date.now());
     await running.writing;
-    await writeServer(this.cmd, { ...running.info, state: 'failed', error, players: [] }).catch(() => undefined);
+    await writeServer(this.cmd, { ...running.info, state: 'failed', error, players: [] }, running.folder).catch(() => undefined);
   }
 
   /** Stop the game: its engine's game, its seats, and its folder. */
@@ -519,7 +558,7 @@ export class GameServers {
       await this.#end(running);
       await this.#log(`${running.id}: stopped`);
     }
-    await this.#remove(serverPath(running.servers, running.id));
+    await this.#remove(serverPath(running.folder, running.id));
   }
 
   /** The game ends: its engine's game, and its listener, which ends every player's connection. */

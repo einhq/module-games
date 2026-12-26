@@ -4,7 +4,7 @@ import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import { type GameEntry, type GameModule, HOSTED_EACH, HOSTED_MOST, MATCH_LIMIT_MOST, MATCH_LIMITS, type ServerInfo } from '@games/api';
 import { listGames, readModules } from '@games/catalog';
-import { gameServers, hostingRefused, listServers, messageOf, moduleService, newId, readServer, waitFor, writeServer } from '@games/servers';
+import { gameServers, hostingRefused, listServers, messageOf, moduleService, newId, readServer, serversLinked, waitFor, writeServer } from '@games/servers';
 
 /** How long the service may take to load the game and start it. */
 const START_MS = 150_000;
@@ -120,8 +120,13 @@ const gamesHost = async (cmd: Command): CmdReturn => {
     players: [],
   };
   // The service makes each game's servers folder, a game added since within a few seconds.
-  if (!(await waitFor(() => cmd.sys.vfs.exists(cmd.access, servers).catch(() => false), SERVERS_FOLDER_MS))) {
-    return await fail(`the service that runs ${module.title}'s games has not made ${servers}; is it running?`);
+  if (!(await waitFor(() => serversLinked(cmd, path), SERVERS_FOLDER_MS))) {
+    const taken = await cmd.sys.vfs.exists(cmd.access, servers, { readlink: true }).catch(() => false);
+    return await fail(
+      taken
+        ? `${servers} is not the link that the service that runs ${module.title}'s games makes: remove it, and the service makes its own`
+        : `the service that runs ${module.title}'s games has not made ${servers}; is it running?`,
+    );
   }
   try {
     await cmd.sys.vfs.create(cmd.access, 'directory', servers, id, { props: { mode: 0o755 } });

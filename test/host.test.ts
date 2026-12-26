@@ -5,7 +5,8 @@
  * and says it runs the module's games; starts a game whose `server.json` says `starting`, makes its socket and
  * seats whoever connects under their account's name (`visitor` for a share link's, `-2` for a second
  * of the same), at an address their name keeps; writes who plays into `server.json`; stops a game
- * asked to stop, ending every link; lists a game that did not start, or failed, with why; and no
+ * asked to stop, ending every link; lists a game that did not start, or failed, with why; passes over
+ * a game whose `.servers` leads anywhere else, and makes it anew in one renamed or copied; and no
  * longer says it runs the module's games when it stops.
  */
 import { assert, assertEquals } from '@std/assert';
@@ -30,10 +31,10 @@ async function until(what: string, done: () => Promise<boolean>, forMs = PATIENC
   }
 }
 
-/** Host `module`'s game `demo` on `map` as Anna does with games-host: her own folder in the game's servers folder, and its server.json saying `starting`. */
-async function host(vfs: NodeVFS, module: string, map: string, maxPlayers = 3): Promise<ServerInfo> {
+/** Host `module`'s game `game` on `map` as Anna does with games-host: her own folder in the game's servers folder, and its server.json saying `starting`. */
+async function host(vfs: NodeVFS, module: string, map: string, maxPlayers = 3, game = 'demo'): Promise<ServerInfo> {
   const anna = fakeCommand(vfs, ANNA, 'games-host', 'anna');
-  const path = gamePath('demo');
+  const path = gamePath(game);
   const servers = gameServers(path);
   await until("the game's servers folder", () => exists(vfs, servers));
   const id = await newId(anna);
@@ -41,10 +42,10 @@ async function host(vfs: NodeVFS, module: string, map: string, maxPlayers = 3): 
   const info: ServerInfo = {
     id,
     module,
-    game: 'demo',
+    game,
     path,
     servers,
-    title: 'Blocks (demo)',
+    title: `Blocks (${game})`,
     map,
     mode: 'coop',
     maxPlayers,
@@ -288,6 +289,86 @@ Deno.test({ name: 'GameServers runs games against a server of the module', sanit
       assertEquals(await exists(vfs, moduleService('cards')), false);
     });
   } finally {
+    await dispose();
+  }
+});
+
+Deno.test({ name: 'GameServers passes over a game whose .servers is not its own', sanitizeOps: false, sanitizeResources: false }, async (t) => {
+  const { vfs, dispose } = await householdVfs();
+  const service = fakeCommand(vfs, ADMIN_ACCESS, 'games-relay');
+  await gameModule(vfs, 'cards', ['admins', 'annas', 'copy', 'folder', 'good', 'new-name', 'own']);
+  await service.execute(`mkdir -p '/etc/kept'`);
+  await service.execute(`mkdir -p '${SERVERS_ROOT}'`);
+  const link = (access: Access, game: string, softlink: string) => vfs.create(access, 'softlink', gamePath(game), '.servers', { props: { mode: 0o777, softlink } });
+  const leads = async (game: string) => (await vfs.get(ADMIN_ACCESS, gameServers(gamePath(game)), { readlink: true })).props.softlink;
+  for (const game of ['annas', 'copy', 'folder', 'own']) await vfs.update(ADMIN_ACCESS, gamePath(game), { props: { uid: ANNA.uid } });
+  await link(ANNA, 'annas', '/etc');
+  await link(ADMIN_ACCESS, 'admins', '/etc');
+  await vfs.create(ANNA, 'directory', gamePath('folder'), '.servers', {});
+  await vfs.create(ANNA, 'directory', gameServers(gamePath('folder')), 'kept', {});
+  await link(ANNA, 'own', `${SERVERS_ROOT}/own`);
+  await link(ANNA, 'copy', `${SERVERS_ROOT}/good`);
+  await link(ADMIN_ACCESS, 'new-name', `${SERVERS_ROOT}/old-name`);
+  const said = (game: string) => service.lines.filter((line) => line.includes(`does not run the games hosted of ${gamePath(game)}:`)).length;
+
+  const stopped = Promise.withResolvers<void>();
+  const running = new GameServers(service, () => Promise.resolve(['cards']), echoEngine).run(stopped.promise);
+  try {
+    await t.step('the module is taken up, its other games hosted', async () => {
+      await until("the module's folder in the services folder", () => exists(vfs, moduleService('cards')));
+      assertEquals((await settled(vfs, await host(vfs, 'cards', 'start', 3, 'good')))?.state, 'running');
+    });
+
+    await t.step('a wrong link and a folder stay as they were, with what they lead to, each said once', async () => {
+      assertEquals([await leads('annas'), await leads('admins'), await leads('folder')], ['/etc', '/etc', undefined]);
+      assert(await exists(vfs, '/etc/kept'));
+      assert(await exists(vfs, `${gameServers(gamePath('folder'))}/kept`));
+      assert((await vfs.get(ADMIN_ACCESS, '/etc')).props.mode !== 0o1777);
+      assertEquals(['annas', 'admins', 'folder', 'good'].map(said), [1, 1, 1, 0]);
+    });
+
+    await t.step("a member's link that leads to the game's folder is made the administrator's", async () => {
+      assertEquals((await vfs.get(ADMIN_ACCESS, gameServers(gamePath('own')), { readlink: true })).props.uid, ADMIN_ACCESS.uid);
+      assertEquals((await settled(vfs, await host(vfs, 'cards', 'start', 3, 'own')))?.state, 'running');
+    });
+
+    await t.step("the link in a member's game that is a file is the administrator's too", async () => {
+      addGame(vfs, 'cards', gamePath('rom'));
+      await vfs.create(ADMIN_ACCESS, 'file', '/archive/games', 'rom', { props: { uid: ANNA.uid } });
+      assertEquals((await settled(vfs, await host(vfs, 'cards', 'start', 3, 'rom')))?.state, 'running');
+      assertEquals((await vfs.get(ADMIN_ACCESS, gameServers(gamePath('rom')), { readlink: true })).props.uid, ADMIN_ACCESS.uid);
+    });
+
+    await t.step("a link that came from the game's old name or the game copied is made anew", async () => {
+      assertEquals([await leads('copy'), await leads('new-name')], [`${SERVERS_ROOT}/copy`, `${SERVERS_ROOT}/new-name`]);
+      assertEquals((await settled(vfs, await host(vfs, 'cards', 'start', 3, 'copy')))?.state, 'running');
+    });
+
+    await t.step('a game under two names is hosted by the one its link has', async () => {
+      addGame(vfs, 'cards', gamePath('twin'));
+      await vfs.link(ADMIN_ACCESS, gamePath('good'), '/archive/games', 'twin');
+      await until('the second name passed over', () => Promise.resolve(said('twin') === 1));
+      assertEquals(await leads('good'), `${SERVERS_ROOT}/good`);
+    });
+
+    await t.step('a link replaced while its game runs stops the game and is followed nowhere', async () => {
+      const info = await host(vfs, 'cards', 'start', 3, 'copy');
+      assertEquals((await settled(vfs, info))?.state, 'running');
+      await vfs.unlink(ANNA, gameServers(info.path), info.path, { readlink: true });
+      await link(ANNA, 'copy', '/etc');
+      await until('the game to stop', async () => !(await exists(vfs, `${SERVERS_ROOT}/copy/${info.id}`)));
+      assert(await exists(vfs, '/etc/kept'));
+    });
+
+    await t.step('the game is hosted once the wrong link is removed', async () => {
+      await vfs.unlink(ANNA, gameServers(gamePath('annas')), gamePath('annas'), { readlink: true });
+      assertEquals((await settled(vfs, await host(vfs, 'cards', 'start', 3, 'annas')))?.state, 'running');
+      assertEquals(await leads('annas'), `${SERVERS_ROOT}/annas`);
+      assertEquals(said('annas'), 1);
+    });
+  } finally {
+    stopped.resolve();
+    await running;
     await dispose();
   }
 });

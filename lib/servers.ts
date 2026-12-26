@@ -12,7 +12,7 @@ import type { Command } from '@ein/client';
 import type { GameModule, Seat, ServerInfo } from './api.ts';
 import { listGames, readModules } from './catalog.ts';
 import { SERVER_ADDRESS, serverPath, serverSocket } from './net.ts';
-import { GAMES_DATA, HOSTED_EACH, HOSTED_MOST } from './api.ts';
+import { gameName, GAMES_DATA, HOSTED_EACH, HOSTED_MOST, SERVERS_ROOT } from './api.ts';
 
 export { serverPath, serverSocket };
 
@@ -30,6 +30,25 @@ export type GamePlace = { path: string; servers: string };
 
 /** The servers folder of the game at `game`, as it is reached from inside the game. */
 export const gameServers = (game: string): string => `${game}/${SERVERS_FOLDER}`;
+
+/** The administrator's uid, whose softlink to a game's servers folder the service makes. */
+export const ADMIN_UID = 0;
+
+/** The game at `game`'s own folder in `SERVERS_ROOT`, which its `.servers` leads to; undefined for a path that is no game's. */
+export function hostedFolder(game: string): string | undefined {
+  const name = gameName(game);
+  return name && `${SERVERS_ROOT}/${name}`;
+}
+
+/**
+ * Whether the game at `game`'s `.servers` is there as the service makes it: the administrator's
+ * softlink to the game's own folder. Someone else's lets neither an administrator's write nor a share
+ * link's visitor through.
+ */
+export async function serversLinked(cmd: Command, game: string): Promise<boolean> {
+  const link = await cmd.sys.vfs.get(cmd.access, gameServers(game), { readlink: true }).catch(() => undefined);
+  return link?.props.softlink !== undefined && link.props.uid === ADMIN_UID && link.props.softlink === hostedFolder(game);
+}
 
 /** A hosted game's `server.json`. */
 export const serverFile = (servers: string, id: string): string => `${serverPath(servers, id)}/server.json`;
@@ -96,13 +115,16 @@ export async function readServer(cmd: Command, servers: string, id: string): Pro
   }
 }
 
-/** Write a hosted game's `server.json`, in its servers folder (`info.servers`), made when it is not there yet; its folder must be. */
-export async function writeServer(cmd: Command, info: ServerInfo): Promise<void> {
+/**
+ * Write a hosted game's `server.json`, made when it is not there yet; its folder must be. It is in the
+ * servers folder `servers`: reached from inside the game (`info.servers`), or the folder in `SERVERS_ROOT` itself.
+ */
+export async function writeServer(cmd: Command, info: ServerInfo, servers = info.servers): Promise<void> {
   const vfs = cmd.sys.vfs;
   // Its writer's, whose it would not be in a game that is a file: what is made under a file is the file's owner's.
   const props = { tier: 'db' as const, mode: 0o644, uid: cmd.access.uid };
-  await vfs.ensure(cmd.access, 'file', serverPath(info.servers, info.id), 'server.json', { props, attrs: { mimetype: 'application/json' } });
-  await vfs.rewrite(cmd.access, serverFile(info.servers, info.id), () => `${JSON.stringify(info, null, 2)}\n`);
+  await vfs.ensure(cmd.access, 'file', serverPath(servers, info.id), 'server.json', { props, attrs: { mimetype: 'application/json' } });
+  await vfs.rewrite(cmd.access, serverFile(servers, info.id), () => `${JSON.stringify(info, null, 2)}\n`);
 }
 
 /** The modules whose games a service runs now: those with a folder in `SERVICES`. */
