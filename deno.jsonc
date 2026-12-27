@@ -10,6 +10,7 @@
     "@ein/ui/lib": "../../src/builtin/ui/src/client/lib/mod.ts",
     "@ein/ui/signals": "../../src/builtin/ui/src/client/signals/mod.ts",
     "@ein/ui/theme": "../../src/builtin/ui/src/client/theme/mod.ts",
+    "@games/access": "./lib/access.ts",
     "@games/adapter": "./ui/adapter.ts",
     "@games/adopt": "./lib/adopt.ts",
     "@games/api": "./lib/api.ts",

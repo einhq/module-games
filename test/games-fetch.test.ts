@@ -6,7 +6,7 @@
  * is kept the same.
  */
 import { assertEquals, assertRejects } from '@std/assert';
-import { createTestContext } from '@ein/testing';
+import { ADMIN_ACCESS, createTestContext } from '@ein/testing';
 import type { GameAttrs } from '@games/api';
 
 const testCtx = createTestContext({ modules: ['games'], boot: true });
@@ -14,7 +14,7 @@ const RELEASE = 'https://example.com/release.pak';
 const DATA = new TextEncoder().encode('the first episode');
 
 Deno.test({ name: 'games-fetch', sanitizeResources: false, sanitizeOps: false }, async (t) => {
-  await testCtx.setup();
+  const { vfs } = await testCtx.setup();
   const admin = await testCtx.server.createShellClient();
   const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', DATA)), (byte) => byte.toString(16).padStart(2, '0')).join('');
   const put = (path: string, text: string) => admin.execString(`cat > '${path}'`, { stdin: text });
@@ -23,7 +23,7 @@ Deno.test({ name: 'games-fetch', sanitizeResources: false, sanitizeOps: false },
   const module = async (name: string, offers: unknown[]) => {
     await admin.execString(`mkdir -p /etc/games.d/${name} /tmp/games`);
     await put(`/tmp/games/${name}.sh`, `#!bash\necho "[{\\"id\\":\\"\${1##*/}\\",\\"title\\":\\"${name}'s game\\",\\"state\\":\\"installed\\",\\"path\\":\\"$1\\"}]"\n`);
-    await put(`/tmp/games/${name}-fetch.sh`, `#!bash\ngames-new ${name} "$1"\n`);
+    await put(`/tmp/games/${name}-fetch.sh`, `#!bash\ngames-new ${name} "$1"\necho data > "/tmp/games/$1" && mv "/tmp/games/$1" "/archive/games/$1/data.pak"\n`);
     await admin.execString(`chmod +x /tmp/games/${name}.sh /tmp/games/${name}-fetch.sh`);
     await put(
       `/etc/games.d/${name}/games.json`,
@@ -31,13 +31,16 @@ Deno.test({ name: 'games-fetch', sanitizeResources: false, sanitizeOps: false },
     );
   };
   const fetchGame = async (name: string, id: string) => (await admin.execJson<{ path: string }>(`games-fetch ${name} ${id}`)).path;
+  /** The mode and group of the file fetched into the game at `path`, and of the game. */
+  const accessOf = async (path: string) =>
+    (await Promise.all([`${path}/data.pak`, path].map((each) => vfs.get(ADMIN_ACCESS, each)))).map(({ props }) => [props.mode, props.gid]);
   const attrsOf = (path: string) => admin.execJson<GameAttrs>(`attrs '${path}'`);
 
   const realFetch = globalThis.fetch;
   globalThis.fetch = (input, init) => String(input instanceof Request ? input.url : input) === RELEASE ? Promise.resolve(new Response(DATA)) : realFetch(input, init);
   try {
     const { url: _url, sha256: _sha256, ...own } = offer('classic');
-    await module('rover', [offer('demo'), own]);
+    await module('rover', [offer('demo'), own, { ...own, id: 'own' }]);
     await module('lander', [offer('demo'), offer('rover-demo')]);
 
     await t.step('two modules offering one id: the second game is named after its module too', async () => {
@@ -46,6 +49,14 @@ Deno.test({ name: 'games-fetch', sanitizeResources: false, sanitizeOps: false },
       const { module, offer, name } = await attrsOf('/archive/games/lander-demo');
       assertEquals({ module, offer, name }, { module: 'lander', offer: 'demo', name: "lander's game" });
       assertEquals(await admin.execString("cat '/archive/games/lander-demo/data.pak'", { json: false }), 'the first episode');
+    });
+
+    await t.step("what is fetched takes the game's access, whichever command fetched it", async () => {
+      await fetchGame('rover', 'own');
+      for (const path of ['/archive/games/demo', '/archive/games/own']) {
+        const [file, game] = await accessOf(path);
+        assertEquals([file, game[0]], [game, 0o771]);
+      }
     });
 
     await t.step('an offer is fetched once, whatever its game is named since', async () => {

@@ -6,7 +6,7 @@
  * 'relay'`) with `relayEngine` (`relay.ts`), which runs no game and passes each player's datagrams to the others.
  *
  * `GameServers` keeps a servers folder in each game of its modules that can be hosted
- * (`gameServers`), a folder or a file, open to every account, and watches them, in `SERVERS_ROOT`
+ * (`gameServers`), a folder or a file, open to every account and to the game's own share links, and watches them, in `SERVERS_ROOT`
  * itself and never through the game's link, which whoever may write in the game can replace: the games are those
  * the module's list command answers, asked again when anything in the module's folder but a hosted
  * game changes. A game whose `server.json` says `starting` is started, one with
@@ -20,11 +20,22 @@
  * as the administrator, who owns each socket and so listens on it. A module's folder in `SERVICES`
  * says the service runs its games.
  */
-import { type Command, isSocketListener, shq, type SocketConnection, type SocketListener, type SocketPeer, type UserAttrs } from '@ein/client';
+import {
+  type Command,
+  isSocketListener,
+  NodeAccessDeniedError,
+  NodeNotFoundError,
+  shq,
+  type SocketConnection,
+  type SocketListener,
+  type SocketPeer,
+  type UserAttrs,
+} from '@ein/client';
 import { USERS_PATH } from '@ein/paths';
 import type { ServerInfo, ServerPlayer } from './api.ts';
 import { addressNumber, addressText, MAX_DATAGRAM, playerAddress, RELAY_HEADER } from './net.ts';
 import type { GameModule } from './api.ts';
+import { serversAccess } from './access.ts';
 import { readModules } from './catalog.ts';
 import { gameName, gamePath, GAMES_ROOT, SERVERS_ROOT } from './api.ts';
 import {
@@ -37,11 +48,12 @@ import {
   readServer,
   serverPath,
   SERVERS_FOLDER,
+  SERVERS_FOLDER_MODE,
+  SERVERS_ROOT_MODE,
   serversLinked,
   serverSocket,
   serverStop,
   SERVICES,
-  SHARED_FOLDER_MODE,
   writeServer,
 } from './servers.ts';
 
@@ -98,6 +110,9 @@ const SCAN_MS = 2_000;
 /** How often the service asks again which modules it runs the games of, when it is given a way to ask. */
 const MODULES_MS = 30_000;
 
+/** How often who reads each game's servers folder is settled again, beside when the games are listed. */
+const SHARE_MS = 30_000;
+
 /** How much of a player's link is read at once: a whole frame of either transport, so each read is one datagram. */
 const CHUNK = RELAY_HEADER + MAX_DATAGRAM;
 
@@ -137,10 +152,10 @@ type Running = {
 
 /**
  * A module whose games the service runs: its drop-in, its games that can be hosted as its list
- * command last answered (none, to be listed again, when something in its folder changed since), and
- * what tells of changes there.
+ * command last answered, whether they are to be listed again, as when something in its folder changed
+ * since, and what tells of changes there.
  */
-type Watched = { module: GameModule; places?: GamePlace[]; subscription?: { unsubscribe(): Promise<void> } };
+type Watched = { module: GameModule; places: GamePlace[]; stale: boolean; subscription?: { unsubscribe(): Promise<void> } };
 
 /**
  * Runs the games hosted in the servers folders of `modules`' games with `engine`. `modules` is the
@@ -161,6 +176,7 @@ export class GameServers {
   readonly #unused = new Set<string>();
   #modules = new Set<string>();
   #modulesAt = 0;
+  #sharedAt = Date.now();
   #scanning?: Promise<void>;
   #again = false;
   #stopped = false;
@@ -187,12 +203,22 @@ export class GameServers {
     await this.cmd.writeLn(`${this.cmd.name}: ${line}`).catch(() => undefined);
   }
 
-  /** The services folder, the hosted games' folder, and each module's games' servers folders. */
+  /**
+   * The services folder, the hosted games' folder, which nobody lists, with every game's servers
+   * folder in it closed to other links' visitors, those of games no service runs too, and each
+   * module's games' servers folders.
+   */
   async #prepare(): Promise<void> {
+    const vfs = this.cmd.sys.vfs;
     for (const folder of [SERVICES, SERVERS_ROOT]) {
-      if (await this.cmd.sys.vfs.exists(this.cmd.access, folder)) continue;
+      if (await vfs.exists(this.cmd.access, folder)) continue;
       const made = await this.cmd.execute(`mkdir -p ${shq(folder)}`);
       if (made.code !== 0) throw new Error(`${folder} not made: ${made.stderr.trim()}`);
+    }
+    await vfs.update(this.cmd.access, SERVERS_ROOT, { props: { mode: SERVERS_ROOT_MODE } });
+    for (const { name, node } of await vfs.children(this.cmd.access, SERVERS_ROOT)) {
+      if (node.type !== 'directory' || node.props.softlink !== undefined) continue;
+      await this.#share(`${SERVERS_ROOT}/${name}`).catch((error) => this.#log(`${SERVERS_ROOT}/${name} not closed: ${messageOf(error)}`));
     }
     if (this.#listModules) await this.#refreshModules();
     else {
@@ -217,24 +243,29 @@ export class GameServers {
     await this.#remove(moduleService(module));
     const found = (await readModules(this.cmd)).modules.find((each) => each.name === module);
     if (!found) throw new Error(`${module} has no drop-in in /etc/games.d`);
-    const places = await gamePlaces(this.cmd, found, SHELL_SETUP);
-    for (const game of places) {
-      const folder = await this.#servers(game);
+    const watched: Watched = { module: found, places: [], stale: false };
+    // A game added, changed or gone is listed again, one that a share link was made to too; a hosted
+    // game's comings and goings are only looked over.
+    const subscription = await vfs.subscribe?.(() => this.cmd.access, (event) => {
+      if (!event.path.split('/').includes(SERVERS_FOLDER)) watched.stale = true;
+      this.#schedule();
+    }, { pathPrefix: GAMES_ROOT });
+    if (subscription) watched.subscription = subscription;
+    try {
+      watched.places = await gamePlaces(this.cmd, found, SHELL_SETUP);
+    } catch (error) {
+      await subscription?.unsubscribe();
+      throw error;
+    }
+    for (const game of watched.places) {
+      const folder = await this.#servers(game, true);
       if (!folder) continue;
       try {
-        await vfs.update(this.cmd.access, folder, { props: { mode: SHARED_FOLDER_MODE } });
         for (const child of await vfs.children(this.cmd.access, folder)) await this.#remove(serverPath(folder, child.name));
       } catch (error) {
         await this.#log(`${folder} not emptied: ${messageOf(error)}`);
       }
     }
-    const watched: Watched = { module: found, places };
-    // A game added, changed or gone is listed again; a hosted game's comings and goings are only looked over.
-    const subscription = await vfs.subscribe?.(() => this.cmd.access, (event) => {
-      if (!event.path.split('/').includes(SERVERS_FOLDER)) watched.places = undefined;
-      this.#schedule();
-    }, { pathPrefix: GAMES_ROOT });
-    if (subscription) watched.subscription = subscription;
     this.#folders.set(module, watched);
     await vfs.ensure(this.cmd.access, 'directory', SERVICES, module, { props: { mode: 0o755 } });
   }
@@ -248,16 +279,19 @@ export class GameServers {
 
   /**
    * The servers folder of `game`, made when it is not there, as for a game added since: its folder
-   * in `SERVERS_ROOT`, open to every account, with the softlink in the game that leads to it.
-   * Undefined for a game passed over, which is said once: its `.servers` is something else.
+   * in `SERVERS_ROOT`, with the softlink in the game that leads to it. Who reads it is settled as it
+   * is made, and with `share`. Undefined for a game passed over, which is said once: its `.servers` is something else.
    */
-  async #servers(game: GamePlace): Promise<string | undefined> {
+  async #servers(game: GamePlace, share: boolean): Promise<string | undefined> {
     const vfs = this.cmd.sys.vfs;
     try {
       const folder = hostedFolder(game.path);
       if (!folder) throw new Error(`${game.path} is no game in ${GAMES_ROOT}`);
-      if (!(await vfs.exists(this.cmd.access, folder))) {
-        await vfs.ensure(this.cmd.access, 'directory', SERVERS_ROOT, folder.slice(SERVERS_ROOT.length + 1), { props: { mode: SHARED_FOLDER_MODE } });
+      const there = await vfs.exists(this.cmd.access, folder);
+      if (!there) await vfs.ensure(this.cmd.access, 'directory', SERVERS_ROOT, folder.slice(SERVERS_ROOT.length + 1), { props: { mode: SERVERS_FOLDER_MODE } });
+      if (share || !there) {
+        // One that fails is settled at the next turn; the games that run there run on.
+        await this.#share(folder).catch((error) => this.#log(`who reads ${folder} not settled: ${messageOf(error)}`));
       }
       if (!(await serversLinked(this.cmd, game.path))) await this.#link(game, folder);
       this.#unused.delete(game.servers);
@@ -267,6 +301,25 @@ export class GameServers {
       this.#unused.add(game.servers);
       return undefined;
     }
+  }
+
+  /**
+   * Settle who reads the servers folder `folder` and what is in it: everyone with an account, by the
+   * group the games are in, who host in it too, and whoever its game is shared with (`serversAccess`),
+   * its share links among them, since the softlink that leads there grants nothing. A folder whose
+   * game is gone, or hidden, is nobody else's.
+   */
+  async #share(folder: string): Promise<void> {
+    const { vfs } = this.cmd.sys;
+    const { gid } = (await vfs.get(this.cmd.access, GAMES_ROOT)).props;
+    const game = await vfs.get(this.cmd.access, gamePath(folder.slice(SERVERS_ROOT.length + 1))).catch((error) => {
+      if (error instanceof NodeNotFoundError || error instanceof NodeAccessDeniedError) return undefined;
+      throw error;
+    });
+    const acl = game ? serversAccess(game.props, gid) : [];
+    const { props } = await vfs.get(this.cmd.access, folder);
+    if (props.mode === SERVERS_FOLDER_MODE && props.gid === gid && JSON.stringify(props.acl ?? []) === JSON.stringify(acl)) return;
+    await vfs.update(this.cmd.access, folder, { props: { mode: SERVERS_FOLDER_MODE, gid, acl } });
   }
 
   /**
@@ -304,7 +357,7 @@ export class GameServers {
     this.#modulesAt = Date.now();
     const wanted = new Set(await this.#listModules!());
     // Without word of what changes in a module's folder, its games are listed again each time.
-    for (const watched of this.#folders.values()) if (!watched.subscription) watched.places = undefined;
+    for (const watched of this.#folders.values()) if (!watched.subscription) watched.stale = true;
     for (const module of this.#modules) {
       if (wanted.has(module)) continue;
       this.#modules.delete(module);
@@ -343,19 +396,26 @@ export class GameServers {
     if (this.#listModules && Date.now() - this.#modulesAt > MODULES_MS) await this.#refreshModules();
     const vfs = this.cmd.sys.vfs;
     const seen = new Set<string>();
+    // A game shared by a name it has elsewhere is no change in its module's folder, so who reads is looked at now and then too.
+    const due = Date.now() - this.#sharedAt > SHARE_MS;
+    if (due) this.#sharedAt = Date.now();
     for (const [module, watched] of this.#folders) {
-      if (!watched.places) {
+      const share = watched.stale || due;
+      if (watched.stale) {
+        // First, so that what changes while they are listed has them listed once more.
+        watched.stale = false;
         try {
           watched.places = await gamePlaces(this.cmd, watched.module, SHELL_SETUP);
         } catch (error) {
           // Its games are listed again at the next look; those it ran run on meanwhile.
+          watched.stale = true;
           await this.#log(`${module}'s games were not listed: ${messageOf(error)}`);
           for (const running of this.#games.values()) if (running.module === module) seen.add(running.id);
           continue;
         }
       }
       for (const game of watched.places) {
-        const folder = await this.#servers(game);
+        const folder = await this.#servers(game, share);
         if (!folder) continue;
         const children = await vfs.children(this.cmd.access, folder).catch(() => []);
         for (const id of children.filter((child) => child.node.type === 'directory').map((child) => child.name)) {

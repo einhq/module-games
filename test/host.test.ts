@@ -1,22 +1,22 @@
 /**
  * `GameServers` on an in-memory VFS with live socket nodes, as a module's service or games-relay
- * runs it: it makes each of the module's games' servers folders open to everyone and empty, the
+ * runs it: it makes each of the module's games' servers folders open to every account and empty, the
  * game's folder in /var/lib/games/servers and the `.servers` softlink in the game that leads to it,
  * and says it runs the module's games; starts a game whose `server.json` says `starting`, makes its socket and
  * seats whoever connects under their account's name (`visitor` for a share link's, `-2` for a second
  * of the same), at an address their name keeps; writes who plays into `server.json`; stops a game
  * asked to stop, ending every link; lists a game that did not start, or failed, with why; passes over
- * a game whose `.servers` leads anywhere else, and makes it anew in one renamed or copied; and no
- * longer says it runs the module's games when it stops.
+ * a game whose `.servers` leads anywhere else, and makes it anew in one renamed or copied; lets a
+ * game's own share links and no others read who hosts and plays it; and no longer says it runs the module's games when it stops.
  */
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import type { Access, SocketConnection } from '@ein/client';
 import { ADMIN_ACCESS, type NodeVFS, PATIENCE_MS } from '@ein/testing';
 import { gamePath, type ServerInfo, SERVERS_ROOT } from '@games/api';
 import { GameServers, type ServerEngine, SHELL_SETUP } from '@games/host';
 import { addressNumber, frame, MAX_DATAGRAM, RELAY_HEADER, RelayNetwork, unframe } from '@games/net';
 import { relayEngine } from '@games/relay';
-import { gameServers, moduleService, newId, readServer, serverPath, serverSocket, writeServer } from '@games/servers';
+import { gameServers, listServers, moduleService, newId, readServer, serverPath, serverSocket, writeServer } from '@games/servers';
 import { addGame, ANNA, BO, fakeCommand, gameModule, householdVfs, installWorkers } from './fake-command.ts';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -104,12 +104,12 @@ Deno.test({ name: 'GameServers runs relayed games over their socket nodes', sani
       assert(listed.length > 0 && listed.every((script) => script.startsWith(SHELL_SETUP)), listed.join('\n'));
     });
 
-    await t.step('a game added since gets a servers folder open to everyone', async () => {
+    await t.step('a game added since gets a servers folder open to every account', async () => {
       await vfs.ensure(ADMIN_ACCESS, 'game', '/archive/games', 'added', { attrs: { module: 'blocks' }, props: { mode: 0o775 } });
       addGame(vfs, 'blocks', gamePath('added'));
       await until('its servers folder', () => exists(vfs, gameServers(gamePath('added'))));
-      assertEquals((await vfs.get(ADMIN_ACCESS, gameServers(gamePath('added')))).props.mode & 0o7777, 0o1777);
-      assertEquals((await vfs.get(ADMIN_ACCESS, `${SERVERS_ROOT}/added`)).props.mode & 0o7777, 0o1777);
+      assertEquals((await vfs.get(ADMIN_ACCESS, gameServers(gamePath('added')))).props.mode & 0o7777, 0o1770);
+      assertEquals((await vfs.get(ADMIN_ACCESS, `${SERVERS_ROOT}/added`)).props.mode & 0o7777, 0o1770);
       assert(await vfs.exists(ANNA, gameServers(gamePath('added'))));
     });
 
@@ -289,6 +289,74 @@ Deno.test({ name: 'GameServers runs games against a server of the module', sanit
       assertEquals(await exists(vfs, moduleService('cards')), false);
     });
   } finally {
+    await dispose();
+  }
+});
+
+Deno.test({ name: "a game's hosted games are read by accounts and by the links to it alone", sanitizeOps: false, sanitizeResources: false }, async (t) => {
+  const { vfs, dispose } = await householdVfs();
+  await installWorkers(vfs);
+  const service = fakeCommand(vfs, ADMIN_ACCESS, 'games-relay');
+  await gameModule(vfs, 'blocks', ['star', 'moon']);
+  const visitorOf = (uid: number): Access => ({ uid, gid: uid, gids: [], link: { id: `${uid}`, uid } });
+  const [starVisitor, moonVisitor, passing] = [visitorOf(0x40000001), visitorOf(0x40000002), visitorOf(0x40000003)];
+  /** Let the links of `visitors` into `game`, each with `mode`, as `share-link create` does. */
+  const letIn = (game: string, ...entries: { uid: number; mode: number }[]) => vfs.update(ADMIN_ACCESS, gamePath(game), { props: { acl: entries } });
+  // As an earlier release left them, of a game that is gone and of one that is there.
+  await service.execute(`mkdir -p '${SERVERS_ROOT}/gone/k3x9'`);
+  await service.execute(`mkdir -p '${SERVERS_ROOT}/star'`);
+  for (const name of ['gone', 'star']) await vfs.update(ADMIN_ACCESS, `${SERVERS_ROOT}/${name}`, { props: { mode: 0o1777 } });
+  await letIn('star', { uid: starVisitor.uid, mode: 0o5 }, { uid: passing.uid, mode: 0o1 });
+
+  const stopped = Promise.withResolvers<void>();
+  const running = new GameServers(service, () => Promise.resolve(['blocks']), relayEngine(service)).run(stopped.promise);
+  const reads = async (access: Access, info: ServerInfo) =>
+    [
+      await readServer(fakeCommand(vfs, access), info.servers, info.id),
+      await readServer(fakeCommand(vfs, access), `${SERVERS_ROOT}/${info.game}`, info.id),
+      (await listServers(fakeCommand(vfs, access), { game: info.path }))[0],
+    ].map((read) => read?.startedBy);
+  const [read, refused] = [['anna', 'anna', 'anna'], [undefined, undefined, undefined]];
+  try {
+    const star = await host(vfs, 'blocks', 'start', 3, 'star');
+    const moon = await host(vfs, 'blocks', 'start', 3, 'moon');
+    for (const info of [star, moon]) assertEquals((await settled(vfs, info))?.state, 'running');
+
+    await t.step("a link's visitor reads those of its game, and no other link's does", async () => {
+      assertEquals([await reads(starVisitor, star), await reads(starVisitor, moon)], [read, refused]);
+      assertEquals([await reads(moonVisitor, star), await reads(passing, star)], [refused, refused]);
+      assertEquals([await reads(BO, star), await reads(BO, moon)], [read, read]);
+    });
+
+    await t.step('nobody but the administrator lists the folders, and one left from before is closed', async () => {
+      for (const access of [starVisitor, BO]) await assertRejects(() => vfs.children(access, SERVERS_ROOT));
+      await assertRejects(() => vfs.children(starVisitor, `${SERVERS_ROOT}/gone`));
+      await assertRejects(() => vfs.get(starVisitor, `${SERVERS_ROOT}/gone/k3x9`));
+    });
+
+    await t.step('an account outside everyone the game is shared with, or whose group it is, reads and hosts', async () => {
+      const [kim, club]: Access[] = [{ uid: 2003, gid: 2003, gids: [2003] }, { uid: 2004, gid: 300, gids: [300] }];
+      assertEquals([await reads(kim, moon), await reads(club, moon)], [refused, refused]);
+      await vfs.update(ADMIN_ACCESS, gamePath('moon'), { props: { gid: 300, acl: [{ uid: kim.uid, mode: 0o5 }] } });
+      for (const access of [kim, club]) {
+        await until('them to read it', async () => (await reads(access, moon))[0] === 'anna');
+        await vfs.create(access, 'directory', moon.servers, `of-${access.uid}`, { props: { mode: 0o755 } });
+      }
+      assertEquals(await reads(BO, moon), read);
+      await vfs.update(ADMIN_ACCESS, gamePath('moon'), { props: { gid: ANNA.gid } });
+    });
+
+    await t.step('a link made while a game is hosted reads it, until it is turned off', async () => {
+      await letIn('moon', { uid: moonVisitor.uid, mode: 0o5 });
+      await until('the link to read the hosted game', async () => (await reads(moonVisitor, moon))[0] === 'anna');
+      assertEquals([await reads(moonVisitor, moon), await reads(moonVisitor, star)], [read, refused]);
+      await letIn('moon');
+      await until('the link to be closed out', async () => (await reads(moonVisitor, moon))[0] === undefined);
+      assertEquals(await reads(moonVisitor, moon), refused);
+    });
+  } finally {
+    stopped.resolve();
+    await running;
     await dispose();
   }
 });

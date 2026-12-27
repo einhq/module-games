@@ -9,8 +9,11 @@
 import type { Command, NodeAttrs } from '@ein/client';
 import { GAME_TYPE, type GameAttrs, gameName, gamePath, GAMES_ROOT } from './api.ts';
 
-/** A game's mode: everyone in its group adds to it, as to a folder in the group's home. */
-const GAME_MODE = 0o775;
+/**
+ * A game's mode, which what is put in it takes: everyone in its group, `users`, plays it and adds to
+ * it; everyone else only passes through, to what a share link opens.
+ */
+const GAME_MODE = 0o771;
 
 /** A game node: its name, its path, and what is known of it. */
 export type GameNode = { name: string; path: string; attrs: GameAttrs & NodeAttrs };

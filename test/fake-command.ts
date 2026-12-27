@@ -108,6 +108,8 @@ export async function gameModule(vfs: NodeVFS, module: string, games = ['demo'])
     await handle.close();
   }
   await admin.execute(`mkdir -p '${GAMES_ROOT}'`);
+  // Everyone with an account is in the group of the games, as in an EiN that has booted.
+  await vfs.update(ADMIN_ACCESS, GAMES_ROOT, { props: { gid: ANNA.gid, mode: 0o1771 } });
   for (const game of games) {
     await vfs.ensure(ADMIN_ACCESS, GAME_TYPE, GAMES_ROOT, game, { attrs: { module }, props: { mode: 0o775 } });
     addGame(vfs, module, gamePath(game));

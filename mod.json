@@ -1,9 +1,9 @@
 {
   "name": "games",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "Games: a card for each game the installed game modules have, the page each is played on, and what those modules share: saves, sound, dropped files and playing together",
   "license": "MIT",
-  "coreApi": "^0.16.20",
+  "coreApi": "^0.16.58",
   "exports": {
     "./api": "./lib/api.ts",
     "./net": "./lib/net.ts",
@@ -24,6 +24,7 @@
     "./nodes": "./lib/nodes.ts"
   },
   "imports": {
+    "@games/access": "./lib/access.ts",
     "@games/adopt": "./lib/adopt.ts",
     "@games/catalog": "./lib/catalog.ts",
     "@games/copies": "./lib/copies.ts",
@@ -43,6 +44,13 @@
       "root": "/archive/games",
       "searchable": true,
       "description": "A game in /archive/games, played on the Games page by the game module its module attribute names: inside, the module's files of it (a ROM, a WAD, paks, a disc's files), its coverPhoto and its .servers, a softlink to its hosted games in /var/lib/games/servers. Its name attribute is its title; genre, description, year, developer, publisher, players, platform and needs (the game it is played with) say the rest."
+    }
+  ],
+  "repairs": [
+    {
+      "id": "others",
+      "description": "Closes the games games up to 0.4.5 left readable by whoever has opened any share link",
+      "command": "games-repair --apply"
     }
   ],
   "ui": {

@@ -378,3 +378,6 @@ export type Seat = {
   socket: string;
   address: string;
 };
+
+/** What `games-repair` found open to whoever is not signed in: how many games, files and folders, and whether they are closed now. */
+export type GamesRepairAnswer = { open: number; applied: boolean };

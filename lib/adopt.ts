@@ -5,6 +5,7 @@
 
 import type { Command } from '@ein/client';
 import { HOMES_PATH, USERS_PATH } from '@ein/paths';
+import { closeToOthers } from './access.ts';
 import { GAME_TYPE, type GameAttrs, gamePath } from './api.ts';
 import { describeGames } from './describe.ts';
 import { newGame } from './nodes.ts';
@@ -75,5 +76,11 @@ export async function adoptGame(cmd: Command, module: string, from: string, name
   }
 
   await describeGames(cmd, [path]);
+
+  // What was moved in keeps the access it had, which let everyone else read it. Last, so that the
+  // game is whole when this is cut short, and games-repair does the rest.
+  const { left, why } = await closeToOthers(cmd, path, true);
+  if (cmd.interrupted) throw new Error('interrupted before all of it was closed to whoever is not signed in; games-repair --apply does the rest');
+  if (left) throw new Error(`${left} of it could not be closed to whoever is not signed in, the first ${why}`);
   return { path: gamePath(name), files, links: links.length, saves };
 }

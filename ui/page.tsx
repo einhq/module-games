@@ -21,7 +21,7 @@ import {
   useCombobox,
 } from '@mantine/core';
 import { AccessButton, Dialog, DialogActions, EntityDetailHeader, HeaderTrail, TablerIcon } from '@ein/ui/components';
-import { usePhone, usePolledCommand, useWakeLock } from '@ein/ui/hooks';
+import { usePhone, useWakeLock } from '@ein/ui/hooks';
 import { homePath } from '@ein/paths';
 import { fileUrl, formatBytes, shq } from '@ein/ui/lib';
 import { currentUser, execCommand, heldLinks, notify } from '@ein/ui/signals';
@@ -43,7 +43,7 @@ import { useGameInput } from './input.ts';
 import { KEYS_PANEL_MAX, KEYS_PANEL_MIN, KEYS_PANEL_MIN_HEADER, KeysDialog, KeysPanel, useKeyboard, useWidth } from './keys.tsx';
 import { useGameElement, useGameLoop, useGameOverlay, useGameView, viewStyle } from './loop.ts';
 import { SERVER_ADDRESS } from '@games/net';
-import { type Hosting, hostServer, type Link, openRelay, RelayLobby, serversCommand, ServersNetwork, stopServer } from './multiplayer.ts';
+import { type Hosting, hostServer, type Link, openRelay, RelayLobby, ServersNetwork, stopServer } from './multiplayer.ts';
 import {
   DEFAULT_FRAME,
   describe,
@@ -62,8 +62,10 @@ import {
   stopGame,
 } from './play.ts';
 import { gamesListOf, joinOf } from './list.ts';
+import { AskServers, useServers } from './ask-servers.ts';
 import { useKept } from './kept.ts';
 import { screenshotName, screenshotsFolder } from './saves.ts';
+import { PageServers } from './servers.ts';
 import { openSound } from './sound.ts';
 import { laidOut, shown } from './layout.ts';
 import { TouchEditor, useTouchLayout } from './touch-layout.tsx';
@@ -126,9 +128,6 @@ type Play = { join?: ServerInfo; map?: string };
 
 /** The command that answers every game module and its games. */
 const CATALOG_COMMAND = 'games-list';
-
-/** How often the games hosted are asked for again. */
-const SERVERS_POLL_MS = 3000;
 
 /** The browser remembers whether the sound was off, for every game. */
 const MUTED_KEY = 'games.muted';
@@ -223,8 +222,8 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
   const lan = useRef<ServersNetwork | null>(null);
   // The games hosted of a relayed game, which its own menus join while it runs.
   const lobby = useRef<RelayLobby | null>(null);
-  // The servers of the game running now, as last asked for: what a game's network starts with.
-  const hostedNow = useRef<ServerInfo[]>([]);
+  // The servers of the game, asked for again every few seconds while it can be played together (`AskServers`).
+  const [servers] = useState(() => new PageServers());
   const log = useRef<string[]>([]);
   const [games, setGames] = useState<G[] | null>(null);
   const [listError, setListError] = useState<string>();
@@ -360,18 +359,18 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       // A relayed game is played over its one link; a game played against servers is on the network of
       // all the game's servers, which its own menus find and join, joining `join` from the start.
       const relayed = join && transport === 'relay' ? await openRelay(join) : undefined;
-      const servers = spec && transport === 'server' ? new ServersNetwork() : undefined;
-      servers?.update(hostedNow.current);
-      const at = join && servers?.addressOf(join.id);
+      const network = spec && transport === 'server' ? new ServersNetwork() : undefined;
+      network?.update(servers.now());
+      const at = join && network?.addressOf(join.id);
       const online = relayed && join
         ? { network: relayed.network, address: SERVER_ADDRESS, server: join }
-        : servers && at && join
-        ? { network: servers.network, address: at, server: join }
+        : network && at && join
+        ? { network: network.network, address: at, server: join }
         : undefined;
       // Another start, or leaving, while this one waited.
       if (sound.current !== audio) {
         relayed?.close();
-        servers?.close();
+        network?.close();
         return;
       }
       // The hosted game a relayed game plays in, from the start or as its own menus join one, is
@@ -391,11 +390,11 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
           setState({ kind: 'error', message: `The game on the server ${server?.id} ended: ${reason}` });
         });
       };
-      const relay = transport === 'relay' && (spec || relayed) ? new RelayLobby(played, hostedNow.current) : undefined;
+      const relay = transport === 'relay' && (spec || relayed) ? new RelayLobby(played, servers.now()) : undefined;
       link.current = null;
       if (relayed && join) relay?.adopt(relayed, join);
       lobby.current = relay ?? null;
-      lan.current = servers ?? null;
+      lan.current = network ?? null;
       const started = await adapter.start({
         game,
         sound: audio,
@@ -405,7 +404,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         ...(username ? { name: username } : {}),
         ...(map ? { map } : {}),
         ...(online ? { online } : {}),
-        ...(servers ? { servers: servers.network } : {}),
+        ...(network ? { servers: network.network } : {}),
         ...(relay ? { lobby: relay } : {}),
         onProgress: setProgress,
         onStatus: setStatus,
@@ -651,16 +650,14 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     });
   }, [game, stop, navigate, gamesList, refresh]);
 
-  // The games hosted of this one, in its folder, asked for again every few seconds while it can be played together.
-  const servers = usePolledCommand<ServerInfo[]>(serversCommand(game?.path ?? ''), !!spec && !!game?.path, SERVERS_POLL_MS);
-  const ours = spec ? (servers.data ?? []).filter((server) => server.module === adapter.module && server.game === id) : [];
-  // The servers of the game there is a Join of, each on the game's network, the one the page was opened to join first.
-  const joins = joinable(ours, joinOf(location.state));
-  hostedNow.current = ours;
-  useEffect(() => {
-    lan.current?.update(ours);
-    lobby.current?.update(ours);
-  }, [servers.data]);
+  // The game running hears of each server started and stopped.
+  useEffect(() =>
+    servers.subscribe(() => {
+      lan.current?.update(servers.now());
+      lobby.current?.update(servers.now());
+    }), [servers]);
+  // The server the page was opened to join, whose Join is first.
+  const joinFirst = joinOf(location.state);
   const [hosting, setHosting] = useState(false);
   // How many servers this page asked for that have not started yet.
   const [starting, setStarting] = useState(0);
@@ -671,7 +668,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     setHosting(false);
     setStarting((count) => count + 1);
     hostServer(adapter.module, id, hosting).then(() => servers.refetch(), failed('The server did not start')).finally(() => setStarting((count) => count - 1));
-  }, [adapter.module, id, servers.refetch]);
+  }, [adapter.module, id, servers]);
   const stopHosted = useCallback((server: ServerInfo) => {
     const playing = server.players.length;
     setConfirming({
@@ -691,11 +688,12 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
         void servers.refetch();
       },
     });
-  }, [state, stop, servers.refetch]);
+  }, [state, stop, servers]);
   const title = game?.title ?? adapter.title;
   const offered = game?.state === 'offered';
   // Before Play and after the game stopped, a Join of each server at the frame's foot.
-  const foot = joins.length > 0 && !offered && !held && (state.kind === 'idle' || state.kind === 'error');
+  const footed = !!spec && !offered && !held && (state.kind === 'idle' || state.kind === 'error');
+  const foot = useServers(servers, (now) => footed && joinable(now).length > 0);
   const map = game && installed && adapter.startsOnMap && game.maps?.length
     ? <MapChoice maps={game.maps} titles={game.mapTitles} disabled={state.kind === 'loading'} onChoose={(chosen) => void play({ map: chosen })} />
     : undefined;
@@ -732,8 +730,8 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
     <Group gap='xs' wrap={phone ? 'wrap' : 'nowrap'} justify='flex-end' data-game-controls>
       {spec && (
         <Multiplayer
-          servers={ours}
-          joins={joins}
+          servers={servers}
+          first={joinFirst}
           spec={spec}
           playing={state.kind === 'running' ? state.server?.id : undefined}
           busy={state.kind === 'loading'}
@@ -849,6 +847,7 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
       {keys && game && <KeysDialog keys={keys} game={game} kept={kept.files} screenshot={!!user} opened={keysOpen} onClose={() => setKeysOpen(false)} />}
       {game &&
         dialogs.map(({ label, Dialog }, index) => <Dialog key={label} game={game} opened={dialogOpen === index} onClose={() => setDialogOpen(null)} onChanged={refresh} />)}
+      {spec && game?.path && <AskServers servers={servers} module={adapter.module} id={id} path={game.path} />}
       <ConfirmDialog confirmation={confirming} onClose={() => setConfirming(null)} />
       {spec && game && <StartDialog opened={hosting} game={game} spec={spec} onClose={() => setHosting(false)} onStart={startServer} />}
       {!game ? <Absent listing={!games && !listError} error={listError} /> : (
@@ -965,7 +964,8 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
                           </UnstyledButton>
                           {foot && (
                             <JoinServers
-                              servers={joins}
+                              servers={servers}
+                              first={joinFirst}
                               shown={joinsFitting(shownHeight)}
                               spec={spec}
                               onJoin={(server) => void play({ join: server })}
@@ -1048,18 +1048,20 @@ function GameView<G extends GameEntry>({ adapter, id }: { adapter: GameAdapter<G
 
 /**
  * At the frame's foot while servers of the game run: a button for each of the first `shown`, as
- * many as fit the frame (`joinsFitting`), which starts the game on it at once, saying whose it is, its map and mode and how many play, and
+ * many as fit the frame (`joinsFitting`), the server `first` before the rest, which starts the game on it at once, saying whose it is, its map and mode and how many play, and
  * under them how many more there are, which opens Multiplayer. The play button above starts the game
  * alone, whose own menus find every server too.
  */
-function JoinServers({ servers, shown, spec, onJoin, onMore }: {
-  servers: ServerInfo[];
+function JoinServers({ servers, first, shown, spec, onJoin, onMore }: {
+  servers: PageServers;
+  first?: string;
   shown: number;
   spec?: MultiplayerSpec;
   onJoin: (server: ServerInfo) => void;
   onMore: () => void;
 }) {
-  const more = servers.length - shown;
+  const joins = joinable(useServers(servers, (now) => now), first);
+  const more = joins.length - shown;
   return (
     <Stack gap={6} align='center' justify='flex-end' w='100%' style={{ flex: '1 0 0' }} data-game-joins>
       {/* Buttons by their look too: the pointer, and lighter on hover and on keyboard focus. */}
@@ -1067,7 +1069,7 @@ function JoinServers({ servers, shown, spec, onJoin, onMore }: {
         {`[data-game-join], [data-game-join-more] { cursor: pointer; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.25); transition: background 120ms, border-color 120ms; }
 [data-game-join]:hover, [data-game-join]:focus-visible, [data-game-join-more]:hover, [data-game-join-more]:focus-visible { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.6); }`}
       </style>
-      {servers.slice(0, shown).map((server) => (
+      {joins.slice(0, shown).map((server) => (
         <UnstyledButton
           key={server.id}
           onClick={() => onJoin(server)}
@@ -1260,11 +1262,11 @@ function GameMenu({ onKeys, dialogs, share, onScreenshot, onCover, onDelete }: {
  * its menu has Start a server, for an account and never for a share link's visitor, while they host
  * fewer than `HOSTED_EACH`; each server running, which joins it, the one played in marked, and each
  * starting; and Stop for each the reader hosted, or every one for an administrator. A share link's
- * visitor sees it only while a server runs. `opened` is the menu's, which the frame's foot opens too.
+ * visitor sees it only while a server runs. The server `first` is listed before the rest. `opened` is the menu's, which the frame's foot opens too.
  */
-function Multiplayer({ servers, joins, spec, playing, busy, starting, opened, onOpened, onStart, onJoin, onStop }: {
-  servers: ServerInfo[];
-  joins: ServerInfo[];
+function Multiplayer({ servers, first, spec, playing, busy, starting, opened, onOpened, onStart, onJoin, onStop }: {
+  servers: PageServers;
+  first?: string;
   spec: MultiplayerSpec;
   playing?: string;
   busy: boolean;
@@ -1276,9 +1278,11 @@ function Multiplayer({ servers, joins, spec, playing, busy, starting, opened, on
   onStop: (server: ServerInfo) => void;
 }) {
   const user = currentUser.value;
-  const coming = servers.filter((server) => server.state === 'starting');
+  const hosted = useServers(servers, (now) => now);
+  const joins = joinable(hosted, first);
+  const coming = hosted.filter((server) => server.state === 'starting');
   const stoppable = [...joins, ...coming].filter((server) => server.startedBy === user?.username || user?.admin === true);
-  const hosting = servers.filter((server) => server.state !== 'failed' && server.startedBy === user?.username).length;
+  const hosting = hosted.filter((server) => server.state !== 'failed' && server.startedBy === user?.username).length;
   const waiting = starting > 0 || coming.length > 0;
   if (!user && joins.length === 0) return null;
   return (

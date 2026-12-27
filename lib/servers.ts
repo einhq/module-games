@@ -4,7 +4,8 @@
  * socket node its players connect to (`socket`). Every game reaches its servers folder from inside
  * it, `<game>/.servers`, a softlink the service makes to the game's folder in `SERVERS_ROOT`, so the
  * hosted games are kept apart from the game in the archive and still shared with it: a share link to
- * the game reaches their sockets through the link. A module's games are those its list command
+ * the game reaches their sockets through the link, and reads who plays by its entry on the servers
+ * folder, which the service keeps as the game has it. A module's games are those its list command
  * answers. Ids are unique across the modules, so a game is found by its id alone. A module whose
  * service runs its games has a folder of its own in `SERVICES` for as long as the service runs.
  */
@@ -59,8 +60,16 @@ export const serverFile = (servers: string, id: string): string => `${serverPath
  */
 export const serverStop = (servers: string, id: string): string => `${serverPath(servers, id)}/stop`;
 
-/** Sticky and open to every account, as `/tmp` is: anyone makes a folder in it, and only its owner (or the administrator) removes it. */
-export const SHARED_FOLDER_MODE = 0o1777;
+/** `SERVERS_ROOT`'s mode: everyone passes through to a game's servers folder, and only the administrator lists them. */
+export const SERVERS_ROOT_MODE = 0o711;
+
+/**
+ * A game's servers folder's mode. Sticky and open to its group, every account: anyone of it makes a
+ * folder there, and only its owner (or the administrator) removes it. Everyone else is kept out here,
+ * for all that is in it: whoever opened a share link reads as everyone else does, and only those the
+ * game's own links let in, by the folder's access list, come to its hosted games, which are readable.
+ */
+export const SERVERS_FOLDER_MODE = 0o1770;
 
 /**
  * Why `user` may not host one more game beside `servers`, the games hosted now, or undefined when

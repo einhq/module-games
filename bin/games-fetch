@@ -2,6 +2,7 @@
 /** games-fetch — fetch a free game a game module offers, as a game of its own or into the module's data folder. */
 import type { CmdReturn, Command } from '@ein/client';
 import { shq } from '@ein/client';
+import { takeGameAccess } from '@games/access';
 import { readModule } from '@games/catalog';
 import { describeGames } from '@games/describe';
 import { dataFolder, type GameAttrs, gamePath, GAMES_DATA } from '@games/api';
@@ -38,6 +39,7 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
       const [made] = await gameNodes(cmd, name, gamePath(id));
       if (!made) return await fail(`${module.fetch} made no game ${gamePath(id)}`);
       await cmd.sys.vfs.update<GameAttrs>(cmd.access, made.path, { attrs: { offer: id } });
+      await takeGameAccess(cmd, made.path);
       await describeGames(cmd, [made.path]);
     }
     if (cmd.json) await cmd.writeJSON({ path: offer.data ? dataFolder(name) : gamePath(id) });
@@ -99,6 +101,7 @@ const gamesFetch = async (cmd: Command): CmdReturn => {
     }
   }
   await tidy();
+  if (!offer.data) await takeGameAccess(cmd, folder);
   // Readable by everyone, and the folders it is in, below the game or the data folder.
   if (offer.public) {
     for (const { to } of offer.keep) {

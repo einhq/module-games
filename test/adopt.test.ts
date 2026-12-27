@@ -2,7 +2,7 @@
  * A game from where it was before games were nodes made a game node (`games-adopt`): a file game's
  * file in it, with its cover and touch layout, its old servers folder gone; a folder game's files in
  * it and the folder gone; a favourite that led to the game led to it; each player's saves named as
- * the game.
+ * the game. What everyone else could read there they no longer do.
  */
 import { assertEquals } from '@std/assert';
 import { ADMIN_ACCESS } from '@ein/testing';
@@ -24,7 +24,7 @@ Deno.test('a file game and a folder game become game nodes, their favourites and
     await vfs.create(ADMIN_ACCESS, 'file', '/groups/users/rover/moon.rvr', 'coverPhoto');
     await vfs.create(ADMIN_ACCESS, 'file', '/groups/users/rover/moon.rvr', '.touch.json');
     await admin.execute(`mkdir -p '/groups/users/rover/moon.rvr/.servers'`);
-    await vfs.create(ADMIN_ACCESS, 'file', '/groups/users/rover/STAR', 'data.pak');
+    await vfs.create(ADMIN_ACCESS, 'file', '/groups/users/rover/STAR', 'data.pak', { props: { mode: 0o775 } });
     await vfs.create(ADMIN_ACCESS, 'softlink', '/home/anna/stars', 'moon.rvr', {
       props: { uid: ANNA.uid, gid: ANNA.gid, mode: 0o777, softlink: '/groups/users/rover/moon.rvr' },
     });
@@ -42,6 +42,7 @@ Deno.test('a file game and a folder game become game nodes, their favourites and
     const star = await adoptGame(admin, 'rover', '/groups/users/rover/STAR', 'star');
     assertEquals(star, { path: '/archive/games/star', files: 1, links: 0, saves: 0 });
     assertEquals((await vfs.children(ADMIN_ACCESS, '/archive/games/star')).map((child) => child.name), ['data.pak']);
+    assertEquals((await vfs.get(ADMIN_ACCESS, '/archive/games/star/data.pak')).props.mode & 0o006, 0);
     assertEquals(await vfs.exists(ADMIN_ACCESS, '/groups/users/rover/STAR'), false);
   } finally {
     await dispose();
