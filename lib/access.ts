@@ -144,13 +144,17 @@ export const closeToOthers = async (cmd: Command, root: string, apply: boolean):
     const found: Found[] = [];
     for (const { name, node, childCount } of listing) {
       const absPath = `${folder.absPath}/${name}`;
+      if (!mounts.has(absPath)) {
+        const vfsAbsPath = `${folder.vfsAbsPath === '/' ? '' : folder.vfsAbsPath}/${name}`;
+        found.push({ entry: { id: node.id, vfs: folder.vfs, vfsAbsPath, absPath }, node, childCount, links });
+        continue;
+      }
       try {
-        const entry = mounts.has(absPath)
-          ? await vfs.resolveEntry(ADMIN_ACCESS, absPath)
-          : { id: node.id, vfs: folder.vfs, vfsAbsPath: `${folder.vfsAbsPath === '/' ? '' : folder.vfsAbsPath}/${name}`, absPath };
-        found.push({ entry, node, childCount, links });
+        // A mount whose storage is away is listed as empty: only the mount says so.
+        const entry = await vfs.resolveEntry(ADMIN_ACCESS, absPath);
+        found.push({ entry, node: await vfs.get(ADMIN_ACCESS, entry), childCount: await vfs.childCount(ADMIN_ACCESS, entry), links });
       } catch (error) {
-        leave(absPath, error);
+        leave(absPath, `what is mounted there cannot be read: ${error instanceof Error ? error.message : error}`);
       }
     }
     return found;
@@ -164,14 +168,14 @@ export const closeToOthers = async (cmd: Command, root: string, apply: boolean):
       const some = folders.splice(0, PAGE);
       const found: Found[] = [];
       const refs = some.map((folder) => folder.entry);
-      // One mount that is gone refuses the whole batch: each is listed alone then, and only the folder that holds it is passed over.
+      // Up to core 0.3.18 one mount that is gone refuses the whole batch: each is listed alone then, and only the folder that holds it is passed over.
       const listings = await vfs.childrenMany(ADMIN_ACCESS, refs).catch(() => Promise.allSettled(refs.map((ref) => vfs.children(ADMIN_ACCESS, ref))));
       for (const [at, listing] of listings.entries()) {
         if (listing.status === 'fulfilled') found.push(...await inside(some[at], listing.value));
         else {
           const { absPath } = some[at].entry;
-          // What is not found may be a mount in it, with the folder there still.
-          const isThere = await vfs.exists(ADMIN_ACCESS, absPath);
+          // What is not found may be a mount in it, with the folder there still, as is one whose storage does not answer.
+          const isThere = await vfs.exists(ADMIN_ACCESS, absPath).catch(() => true);
           if (isThere) leave(absPath, `it cannot be listed: ${listing.reason instanceof Error ? listing.reason.message : listing.reason}`);
         }
       }

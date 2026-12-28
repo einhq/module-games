@@ -92,17 +92,17 @@ Deno.test({ name: 'games and share links', sanitizeResources: false, sanitizeOps
       await admin.execString('repairs run games/others');
     });
 
-    await t.step('a mount whose folder is gone keeps only the folder it is in from being looked through', async () => {
+    await t.step('a mount whose folder is gone is told of, and all beside it is closed', async () => {
       const host = await Deno.makeTempDir();
       const [holder, other] = [`${ROOT}/holder`, `${ROOT}/other`];
-      await admin.execString(`mkdir -p ${holder}/gone ${other}/sub && mount ${holder}/gone filesystem filesPath=${host}`);
+      await admin.execString(`mkdir -p ${holder}/gone ${holder}/beside ${other}/sub && mount ${holder}/gone filesystem filesPath=${host}`);
       await Deno.remove(host);
       try {
-        for (const path of [other, `${other}/sub`]) await vfs.update(ADMIN_ACCESS, path, { props: { mode: 0o775 } });
+        for (const path of [`${holder}/beside`, other, `${other}/sub`]) await vfs.update(ADMIN_ACCESS, path, { props: { mode: 0o775 } });
         const { success, error } = await admin.exec('games-repair --apply');
         assertEquals(success, false);
-        assert(String(error).includes(`the first ${holder}: `), String(error));
-        for (const path of [other, `${other}/sub`]) assertEquals((await vfs.get(ADMIN_ACCESS, path)).props.mode & 0o006, 0, path);
+        assert(String(error).includes(`the first ${holder}/gone: `), String(error));
+        for (const path of [`${holder}/beside`, other, `${other}/sub`]) assertEquals((await vfs.get(ADMIN_ACCESS, path)).props.mode & 0o006, 0, path);
       } finally {
         await admin.exec(`unmount ${holder}/gone`);
       }
