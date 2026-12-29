@@ -1,11 +1,12 @@
 /**
- * The Games page's cards narrowed to a module and ordered: by title by default, or the games added
- * last first with those that have no time after them, and a sort the page does not know read as the default;
- * and the page as it stood, which a game opened from it links back to.
+ * The Games page's cards narrowed to a genre and ordered: by title by default, or the games made or
+ * added last first with those that say no time after them, and a sort the page does not know read as
+ * the default; the shelves it starts with; and the page as it stood, which a game opened from it
+ * links back to.
  */
 import { assertEquals } from '@std/assert';
 import type { CatalogGame } from '@games/api';
-import { addedGames, gamesJoinState, gamesListOf, gamesListState, gameSort, genreOf, genresOf, joinOf, ofGenre, opening, ordered } from '../ui/list.ts';
+import { addedGames, gameFacts, gamesJoinState, gamesListOf, gamesListState, gameSort, genreOf, genreShelves, genresOf, joinOf, ofGenre, ordered } from '../ui/list.ts';
 
 const game = (module: string, title: string, added?: string): CatalogGame => ({ id: title, title, state: 'installed', module, ...(added ? { added } : {}) });
 
@@ -26,6 +27,38 @@ Deno.test('the games added last first, then those without a time by title', () =
   assertEquals(titles(ordered(games, 'added')), ['Rover Two', 'Moon Tiles', 'Star Rover', 'Ash Tiles', 'Sky Tiles']);
 });
 
+Deno.test('the latest made first, then those that say no year by title', () => {
+  const from = (title: string, year?: number): CatalogGame => ({ ...game('tiles', title), ...(year ? { year } : {}) });
+  assertEquals(titles(ordered([from('Old', 1981), from('Undated'), from('New', 1997), from('Also new', 1997), from('Blank')], 'made')), [
+    'Also new',
+    'New',
+    'Old',
+    'Blank',
+    'Undated',
+  ]);
+});
+
+Deno.test("each game stands on one shelf: its genre's, where another is of it, or the last", () => {
+  const of = (title: string, genre?: string): CatalogGame => ({ ...game('tiles', title), ...(genre ? { genre } : {}) });
+  const shelves = (games: CatalogGame[]) => genreShelves(games).map((shelf) => [shelf.title, shelf.genre, titles(shelf.games)]);
+  assertEquals(
+    shelves([of('Ash', 'Racing'), of('Moon', "Beat'em Up"), of('Sky', 'Shooter'), of('Bell', "Beat 'em up"), of('Dune', 'Shooter'), of('Cove', 'Shooter'), of('Elm')]),
+    [
+      ['Shooter', 'Shooter', ['Cove', 'Dune', 'Sky']],
+      ["Beat'em Up", "Beat'em Up", ['Bell', 'Moon']],
+      ['Other games', undefined, ['Ash', 'Elm']],
+    ],
+  );
+  assertEquals(shelves([of('Ash', 'Racing'), of('Elm')]), [['Games', undefined, ['Ash', 'Elm']]]);
+  assertEquals(shelves([]), []);
+});
+
+Deno.test('the facts of a game: its year and what it was made for, or what is said without them', () => {
+  assertEquals(gameFacts({ ...game('rover', 'One'), year: 1993, platform: 'megadrive' }, 'Star Rover'), '1993, Mega Drive');
+  assertEquals(gameFacts({ ...game('rover', 'One'), platform: 'Amiga' }, 'Star Rover'), 'Amiga');
+  assertEquals([gameFacts(game('rover', 'One'), 'Star Rover'), gameFacts(game('rover', 'One'))], ['Star Rover', '']);
+});
+
 Deno.test('the genres games say, each once whatever its spelling, by name', () => {
   const of = (genre?: string) => ({ ...game('tiles', genre ?? 'none'), ...(genre ? { genre } : {}) });
   const said = [of("Beat'em Up"), of('Shooter'), of(), of("Beat 'em up"), of('Platform')];
@@ -36,7 +69,7 @@ Deno.test('the genres games say, each once whatever its spelling, by name', () =
 });
 
 Deno.test('a sort from the address', () => {
-  assertEquals([gameSort(''), gameSort('added'), gameSort('size')], ['name', 'added', 'name']);
+  assertEquals([gameSort(''), gameSort('added'), gameSort('made'), gameSort('size')], ['name', 'added', 'made', 'name']);
 });
 
 Deno.test('the list given is left as it was', () => {
@@ -52,16 +85,6 @@ Deno.test('a game links back to the page narrowed as it was opened from', () => 
 
 Deno.test('a game opened some other way links back to every game', () => {
   for (const state of [null, undefined, {}, { gamesList: 7 }, { gamesList: '/elsewhere' }]) assertEquals(gamesListOf(state), '/games');
-});
-
-Deno.test("the page opens on the reader's favourites, and on every game while none is", () => {
-  const at = (title: string): CatalogGame => ({ ...game('rover', title), path: `/games/rover/${title}` });
-  const offered: CatalogGame = { ...game('tiles', 'Free Tiles'), state: 'offered' };
-  const all = [at('One'), at('Two'), offered];
-  assertEquals(titles(opening(all, new Set())), ['One', 'Two', 'Free Tiles']);
-  assertEquals(titles(opening(all, new Set(['/games/rover/Two', '/elsewhere']))), ['Two']);
-  // Favourites that are no game here leave every game.
-  assertEquals(titles(opening(all, new Set(['/elsewhere']))), ['One', 'Two', 'Free Tiles']);
 });
 
 Deno.test('the games an upload added: installed in a directory it went into, and not there before', () => {

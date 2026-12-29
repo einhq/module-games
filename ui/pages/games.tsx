@@ -1,6 +1,5 @@
 import {
   ActionIcon,
-  Badge,
   Box,
   Button,
   Center,
@@ -20,23 +19,26 @@ import {
 } from '@mantine/core';
 import { useSignals } from '@preact/signals-react/runtime';
 import {
+  BrowseHeading,
+  BrowsePage,
+  type BrowseView,
   CardGrid,
   Dialog,
   DialogActions,
   EmptyState,
   EntityCard,
-  EntityDetailHeader,
   HeaderChoice,
   HeaderChoices,
-  HeaderFilterBar,
   HeaderStats,
   ListFilterInput,
   Markdown,
+  NameList,
   PageLoader,
+  Shelf,
   TablerIcon,
 } from '@ein/ui/components';
 import { useCommand, usePolledCommand, useUrlParam } from '@ein/ui/hooks';
-import { countOf, fileUrl, formatBytes, matchesText, shq } from '@ein/ui/lib';
+import { countOf, fileUrl, formatBytes, initialOf, matchesText, shq } from '@ein/ui/lib';
 import {
   addToQueue,
   currentUser,
@@ -68,7 +70,7 @@ import {
   targetDir,
   topFiles,
 } from '../drops.ts';
-import { addedGames, gamesJoinState, gamesListState, gameSort, genreOf, genresOf, ofGenre, opening, ordered } from '../list.ts';
+import { addedGames, gameFacts, gamesJoinState, gamesListState, type GameSort, gameSort, genreOf, genreShelves, genresOf, ofGenre, ordered } from '../list.ts';
 import { fetchable, fetchCommand, joinable, serverLine } from '../play.ts';
 
 /** The command that answers the games hosted here, of every game module. */
@@ -105,31 +107,40 @@ const ALL_GENRES = 'all';
 /** An `<input>` that picks a folder, with everything in it, rather than files. */
 const FOLDER_INPUT = { webkitdirectory: '' } as ComponentProps<'input'>;
 
+/** What the cards have in common: box art is wide as often as tall, and says more, larger. */
+const LOOK = { aspect: 4 / 3, size: 1.24 };
+
+const keyOf = (game: CatalogGame) => `${game.module}/${game.id}`;
+const isInstalled = (game: CatalogGame) => game.state === 'installed';
+
+/** What the list is grouped by in each order. */
+const groupBy: Record<GameSort, ((game: CatalogGame) => string) | undefined> = {
+  name: (game) => initialOf(game.title),
+  made: (game) => game.year ? String(game.year) : 'No year',
+  added: undefined,
+};
+
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes('Files') ?? false;
 
 /**
- * `/games`: a card for each game the installed game modules have, the installed ones first, each
- * opening the page its module plays it on; then the games offered free, which an administrator
- * fetches. Files and folders dropped anywhere on the page are tried against every module's rules
- * (`drops.ts`) and uploaded as the one that holds says, a new game or into a game; when several could take one, or
- * none recognises it, a dialog asks where it goes. **Upload files** and **Upload folder** pick files
- * or a folder that go the same way. Nothing dropped starts by itself. The header's ?
- * says how each module wants its games put together before they are dropped (`GamesHelp`).
+ * `/games`: the games the installed game modules have, each opening the page its module plays it on:
+ * shelves of the reader's favourites and of each genre, and every one as a card or a line; then the
+ * games offered free, which an administrator fetches. Files and folders dropped anywhere on the page
+ * are tried against every module's rules (`drops.ts`) and uploaded as the one that holds says, a new
+ * game or into a game; when several could take one, or none recognises it, a dialog asks where it
+ * goes. **Upload files** and **Upload folder** pick files or a folder that go the same way. Nothing
+ * dropped starts by itself. The header's ? says how each module wants its games put together before
+ * they are dropped (`GamesHelp`).
  *
- * **Genre** on the right of the filter box narrows the cards to the games of one genre, of those the
- * games say, when there is more than one way to narrow them; **Sort** orders the installed ones by
- * title, A to Z, or the games added last first. The free downloads stay by title. Both are in the
- * page's address (`genre`, `sort`), with the filter's text (`q`), which narrows what the genre shows
- * and matches a game's genre and module too, and a game opened here links back to the page as it stood.
+ * **Genre** narrows the games to those of one genre, of those the games say, when there is more than
+ * one way to narrow them; **Sort** orders the installed ones by title, or the latest made or added
+ * first. The free downloads stay by title. Both are in the page's address (`genre`, `sort`), with the
+ * filter's text (`q`), which narrows what the genre shows and matches a game's genre and module too,
+ * and a game opened here links back to the page as it stood.
  *
- * Above the cards, **Playing now** lists the games hosted here that run, of every module: a row each,
+ * Above them, **Playing now** lists the games hosted here that run, of every module: a row each,
  * whose game, whose server and how it is played, which opens the game's page with that server's Join
  * first at its frame's foot (`gamesJoinState`).
- *
- * As the page opens, without a genre and with nothing typed, it shows the reader's favourite games
- * (`opening`), those they starred with the heart over a card's picture (`FavouriteButton`); with
- * none, every game. A genre or typing finds every game. The grid draws only the cards near the
- * screen, so a long list of games costs a screenful.
  */
 export default function GamesPage() {
   useSignals();
@@ -141,10 +152,10 @@ export default function GamesPage() {
   const [genreParam, setGenre] = useUrlParam('genre');
   const [sortParam, setSort] = useUrlParam('sort');
   const sort = gameSort(sortParam);
-  const admin = currentUser.value?.admin === true;
 
   const modules = catalog.data?.modules ?? [];
   const moduleOf = useMemo(() => new Map(modules.map((module) => [module.name, module])), [catalog.data]);
+  const moduleTitle = (game: CatalogGame) => moduleOf.get(game.module)?.title ?? game.module;
   useEffect(() => void loadStars(), []);
   const favourites = starredPaths.value;
   const games = catalog.data?.games ?? [];
@@ -153,32 +164,11 @@ export default function GamesPage() {
   const choosesGenre = genres.length > 1 || (genres.length === 1 && games.some((game) => !game.genre));
   const shownGenre = choosesGenre ? genreOf(genres, genreParam) : '';
   const narrowed = Boolean(text.trim()) || shownGenre !== '';
-  const pool = narrowed ? games : opening(games, favourites);
-  const shown = pool.filter((game) => ofGenre(game, shownGenre) && matchesText([game.title, game.detail, game.genre, game.about, moduleOf.get(game.module)?.title], text));
-  const installed = ordered(shown.filter((game) => game.state === 'installed'), sort);
-  const offered = ordered(shown.filter((game) => game.state === 'offered'), 'name');
-  // The installed games the page leaves out as it opens on the favourites, which a genre or the filter finds.
-  const isInstalled = (game: CatalogGame) => game.state === 'installed';
-  const others = games.filter(isInstalled).length - pool.filter(isInstalled).length;
-  const anyGames = games.length > 0;
-  const offeredCount = games.filter((game) => game.state === 'offered').length;
-
-  // The offered games being fetched, by module and id: each is a command that runs as long as its download.
-  const [fetching, setFetching] = useState<string[]>([]);
-  const fetchGame = useCallback(async (game: CatalogGame) => {
-    if (!fetchable(moduleOf.get(game.module), game.id)) return;
-    const key = `${game.module}/${game.id}`;
-    setFetching((keys) => [...keys, key]);
-    try {
-      await execCommand(fetchCommand(game.module, game.id));
-      notify({ message: `${game.title} was downloaded`, color: 'green' });
-    } catch (error) {
-      notify({ message: `${game.title} was not downloaded: ${error instanceof Error ? error.message : String(error)}`, color: 'red' });
-    } finally {
-      setFetching((keys) => keys.filter((each) => each !== key));
-      void catalog.refetch();
-    }
-  }, [moduleOf, catalog.refetch]);
+  const shown = games.filter((game) => ofGenre(game, shownGenre) && matchesText([game.title, game.detail, game.genre, game.about, moduleTitle(game)], text));
+  const installed = ordered(shown.filter(isInstalled), sort);
+  const offered = ordered(shown.filter((game) => !isInstalled(game)), 'name');
+  const installedCount = games.filter(isInstalled).length;
+  const offeredCount = games.length - installedCount;
 
   const { dragging, question, setQuestion, place, dropped } = useGameDrops(catalog.data, catalog.refetch);
   const [helping, setHelping] = useState(false);
@@ -192,48 +182,116 @@ export default function GamesPage() {
   const upload = () => pickFiles.current?.click();
   const uploadFolder = () => pickFolder.current?.click();
 
+  const routeOf = (game: CatalogGame) => moduleOf.has(game.module) ? `${moduleOf.get(game.module)!.route}/${encodeURIComponent(game.id)}` : undefined;
+  const linkState = gamesListState(location.search);
+  const card = (game: CatalogGame) => (
+    <EntityCard
+      title={game.title}
+      href={routeOf(game)}
+      linkState={linkState}
+      type='game'
+      coverUrl={coverUrl(game.cover)}
+      coverWhole
+      icon={<ModuleIcon module={moduleOf.get(game.module)} />}
+      description={gameFacts(game, moduleTitle(game))}
+      aside={(game.players ?? 0) > 1 ? `${game.players} players` : undefined}
+      hoverText={[game.title, game.detail].filter(Boolean).join('\n')}
+      corner={game.path && mayWrite.value && <FavouriteButton path={game.path} title={game.title} />}
+    />
+  );
+
+  const cards = () => <CardGrid items={installed} itemKey={keyOf}>{card}</CardGrid>;
+  const list = () => (
+    <NameList
+      items={installed}
+      itemKey={keyOf}
+      line={(game) => ({ name: game.title, href: routeOf(game), linkState, fact: gameFacts(game, moduleTitle(game)), coverUrl: coverUrl(game.cover) })}
+      group={groupBy[sort]}
+      column={290}
+    />
+  );
+  const shelves = () => {
+    const liked = ordered(installed.filter((game) => game.path !== undefined && favourites.has(game.path)), 'name');
+    return (
+      <>
+        <Shelf title='Your favourites' items={liked} itemKey={keyOf}>{card}</Shelf>
+        {genreShelves(installed).map(({ title, genre, games }) => (
+          <Shelf
+            key={title}
+            title={title}
+            total={games.length}
+            href={genre && choosesGenre ? `/games?${new URLSearchParams({ genre, tab: 'cards' })}` : undefined}
+            items={games}
+            itemKey={keyOf}
+          >
+            {card}
+          </Shelf>
+        ))}
+      </>
+    );
+  };
+
+  const body = (view: BrowseView) => {
+    const failure = catalog.error && <Text c='red' ta='center' py='xl'>{catalog.error.message}</Text>;
+    if (!catalog.data) return failure ?? <PageLoader />;
+    if (modules.length === 0) {
+      return (
+        <EmptyState title='No game module is installed'>
+          The Games page shows the games of the game modules an administrator installs. Each brings its engine, and the games it plays are downloaded or dropped here.
+        </EmptyState>
+      );
+    }
+    return (
+      <>
+        {failure}
+        <PlayingNow
+          servers={joinable(servers.data ?? [])}
+          games={games}
+          moduleOf={moduleOf}
+          onOpen={(server, module) => navigate(`${module.route}/${encodeURIComponent(server.game)}`, { state: gamesJoinState(location.search, server.id) })}
+        />
+        {installed.length > 0 && { start: shelves, cards, list }[view]()}
+        {installedCount === 0 && !narrowed && (
+          <EmptyState
+            title='No games yet'
+            actions={
+              <>
+                <Button leftSection={<TablerIcon name='upload' size={16} />} onClick={upload}>Upload files</Button>
+                <Button leftSection={<TablerIcon name='folder-up' size={16} />} onClick={uploadFolder}>Upload folder</Button>
+                <Button variant='default' leftSection={<TablerIcon name='question-mark' size={16} />} onClick={() => setHelping(true)}>
+                  How to add games
+                </Button>
+              </>
+            }
+          >
+            {offered.length > 0 ? 'Download one of the free games below, or drop' : 'Drop'} a game's files or folder anywhere on this page to add it.
+          </EmptyState>
+        )}
+        {narrowed && shown.length === 0 && <Text c='dimmed' ta='center' py='xl'>No games match</Text>}
+        {offered.length > 0 && <FreeDownloads games={offered} moduleOf={moduleOf} onFetched={catalog.refetch} />}
+        {currentUser.value?.admin && catalog.data.problems.length > 0 && (
+          <Stack gap={2} mt='xl'>
+            <Group gap={6} c='dimmed'>
+              <TablerIcon name='alert-triangle' size={14} />
+              <Text size='xs' c='dimmed'>What the game modules could not answer</Text>
+            </Group>
+            {catalog.data.problems.map((problem) => <Text key={problem} size='xs' c='dimmed' ff='monospace'>{problem}</Text>)}
+          </Stack>
+        )}
+      </>
+    );
+  };
+
   return (
-    <Box>
-      <EntityDetailHeader
+    <>
+      <BrowsePage
         title='Games'
         pattern='mixed'
-        flowContent
-        meta={catalog.data && (
+        meta={
           <HeaderStats
-            items={[
-              countOf(games.filter((game) => game.state === 'installed').length, 'game', 'games'),
-              offeredCount > 0 && countOf(offeredCount, 'free download', 'free downloads'),
-            ]}
+            items={catalog.data ? [countOf(installedCount, 'game', 'games'), offeredCount > 0 && countOf(offeredCount, 'free download', 'free downloads')] : undefined}
           />
-        )}
-        controls={anyGames
-          ? (
-            <HeaderFilterBar input={<ListFilterInput value={text} onChange={setText} what='games' />}>
-              <HeaderChoices>
-                {choosesGenre && (
-                  <HeaderChoice
-                    label='Genre'
-                    value={shownGenre || ALL_GENRES}
-                    onChange={(value) => setGenre(value === ALL_GENRES ? '' : value)}
-                    options={[
-                      { value: ALL_GENRES, label: 'Every genre', icon: <TablerIcon name='category' size={18} /> },
-                      ...genres.map((genre) => ({ value: genre, label: genre, icon: <TablerIcon name='category-filled' size={18} /> })),
-                    ]}
-                  />
-                )}
-                <HeaderChoice
-                  label='Sort'
-                  value={sort}
-                  onChange={(value) => setSort(value === 'name' ? '' : value)}
-                  options={[
-                    { value: 'name', label: 'Name (A-Z)', icon: <TablerIcon name='sort-ascending-letters' size={18} /> },
-                    { value: 'added', label: 'Newest added', icon: <TablerIcon name='sort-descending' size={18} /> },
-                  ]}
-                />
-              </HeaderChoices>
-            </HeaderFilterBar>
-          )
-          : undefined}
+        }
         actions={modules.length > 0
           ? {
             items: [
@@ -243,138 +301,104 @@ export default function GamesPage() {
             ],
           }
           : undefined}
-      />
-
-      <Box px='md' py='lg'>
-        {catalog.error && <Text c='red' mb='md'>{catalog.error.message}</Text>}
-        {!catalog.data ? (catalog.loading ? <PageLoader /> : null) : modules.length === 0
-          ? (
-            <EmptyState title='No game module is installed'>
-              The Games page shows the games of the game modules an administrator installs. Each brings its engine, and the games it plays are downloaded or dropped here.
-            </EmptyState>
-          )
-          : (
-            <Stack gap='xl'>
-              <PlayingNow
-                servers={joinable(servers.data ?? [])}
-                games={games}
-                moduleOf={moduleOf}
-                onOpen={(server, module) => navigate(`${module.route}/${encodeURIComponent(server.game)}`, { state: gamesJoinState(location.search, server.id) })}
+        look={LOOK}
+        narrowed={narrowed}
+        startOnly={Boolean(catalog.data) && installedCount === 0}
+        input={<ListFilterInput value={text} onChange={setText} what='games' />}
+        choices={
+          <HeaderChoices>
+            {choosesGenre && (
+              <HeaderChoice
+                label='Genre'
+                value={shownGenre || ALL_GENRES}
+                onChange={(value) => setGenre(value === ALL_GENRES ? '' : value)}
+                options={[
+                  { value: ALL_GENRES, label: 'Every genre', icon: <TablerIcon name='category' size={18} /> },
+                  ...genres.map((genre) => ({ value: genre, label: genre, icon: <TablerIcon name='category-filled' size={18} /> })),
+                ]}
               />
-              {installed.length > 0 && (
-                <CardGrid
-                  items={installed}
-                  itemKey={(game) => `${game.module}/${game.id}`}
-                  textParts={(game) => ({ description: Boolean(game.detail), badges: modules.length > 1 })}
-                >
-                  {(game) => {
-                    const card = (
-                      <EntityCard
-                        title={game.title}
-                        description={game.detail}
-                        coverUrl={coverUrl(game.cover)}
-                        icon={<ModuleIcon module={moduleOf.get(game.module)} />}
-                        badges={modules.length > 1 && <Badge size='xs' variant='light' color='gray'>{moduleOf.get(game.module)?.title ?? game.module}</Badge>}
-                        href={moduleOf.has(game.module) ? `${moduleOf.get(game.module)!.route}/${encodeURIComponent(game.id)}` : undefined}
-                        linkState={gamesListState(location.search)}
-                      />
-                    );
-                    if (game.state !== 'installed' || !game.path) return card;
-                    return (
-                      <Box pos='relative' h='100%'>
-                        {card}
-                        <FavouriteButton path={game.path} title={game.title} />
-                      </Box>
-                    );
-                  }}
-                </CardGrid>
-              )}
-              {others > 0 && (
-                <Text size='sm' c='dimmed' ta='center' data-games-others>
-                  These are your favourites; {countOf(others, 'more game is', 'more games are')}{' '}
-                  here. Choose a genre or type in the filter to find one, and the heart over its picture makes it a favourite.
-                </Text>
-              )}
-              {others > 0 ? null : !anyGames || (installed.length === 0 && !narrowed)
-                ? (
-                  <EmptyState
-                    title='No games yet'
-                    actions={
-                      <>
-                        <Button leftSection={<TablerIcon name='upload' size={16} />} onClick={upload}>Upload files</Button>
-                        <Button leftSection={<TablerIcon name='folder-up' size={16} />} onClick={uploadFolder}>Upload folder</Button>
-                        <Button variant='default' leftSection={<TablerIcon name='question-mark' size={16} />} onClick={() => setHelping(true)}>
-                          How to add games
-                        </Button>
-                      </>
-                    }
-                  >
-                    {offered.length > 0 ? 'Download one of the free games below, or drop' : 'Drop'} a game's files or folder anywhere on this page to add it.
-                  </EmptyState>
-                )
-                : installed.length === 0 && offered.length === 0 && (
-                  <Box ta='center' py='xl'>
-                    <Text c='dimmed'>No games match</Text>
-                  </Box>
-                )}
-              {offered.length > 0 && (
-                <Stack gap='sm'>
-                  <Title order={2} size='h4'>Free downloads</Title>
-                  <CardGrid items={offered} itemKey={(game) => `${game.module}/${game.id}`} textParts={(game) => ({ description: Boolean(game.about), badges: true })}>
-                    {(game) => {
-                      const module = moduleOf.get(game.module);
-                      return (
-                        <EntityCard
-                          title={game.title}
-                          description={game.about}
-                          icon={<ModuleIcon module={module} />}
-                          // Download stands where the picture of an installed game is.
-                          coverArt={fetchable(module, game.id) && (
-                            <Center h='100%' p='md'>
-                              {admin
-                                ? (
-                                  <Button
-                                    leftSection={<TablerIcon name='download' size={16} />}
-                                    loading={fetching.includes(`${game.module}/${game.id}`)}
-                                    onClick={() => void fetchGame(game)}
-                                    data-game-download
-                                  >
-                                    Download{game.download !== undefined ? ` · ${formatBytes(game.download)}` : ''}
-                                  </Button>
-                                )
-                                : (
-                                  <Text size='sm' c='dimmed' fs='italic' ta='center'>
-                                    An administrator can download it{game.download !== undefined ? ` (${formatBytes(game.download)})` : ''}.
-                                  </Text>
-                                )}
-                            </Center>
-                          )}
-                          badges={modules.length > 1 && <Badge size='xs' variant='light' color='gray'>{module?.title ?? game.module}</Badge>}
-                        />
-                      );
-                    }}
-                  </CardGrid>
-                </Stack>
-              )}
-            </Stack>
-          )}
-        {admin && (catalog.data?.problems.length ?? 0) > 0 && (
-          <Stack gap={2} mt='xl'>
-            <Group gap={6} c='dimmed'>
-              <TablerIcon name='alert-triangle' size={14} />
-              <Text size='xs' c='dimmed'>What the game modules could not answer</Text>
-            </Group>
-            {catalog.data!.problems.map((problem) => <Text key={problem} size='xs' c='dimmed' ff='monospace'>{problem}</Text>)}
-          </Stack>
-        )}
-      </Box>
+            )}
+            <HeaderChoice
+              label='Sort'
+              value={sort}
+              onChange={(value) => setSort(value === 'name' ? '' : value)}
+              options={[
+                { value: 'name', label: 'Name (A-Z)', icon: <TablerIcon name='sort-ascending-letters' size={18} /> },
+                { value: 'made', label: 'Latest made', icon: <TablerIcon name='calendar' size={18} /> },
+                { value: 'added', label: 'Newest added', icon: <TablerIcon name='sort-descending' size={18} /> },
+              ]}
+            />
+          </HeaderChoices>
+        }
+      >
+        {body}
+      </BrowsePage>
 
       <DropOverlay dragging={dragging} />
       <DropQuestion question={question} onChange={setQuestion} onPlace={place} />
       <GamesHelp opened={helping} onClose={() => setHelping(false)} modules={modules} />
       <input ref={pickFiles} type='file' multiple hidden onChange={(event) => picked(event.currentTarget)} />
       <input ref={pickFolder} type='file' hidden {...FOLDER_INPUT} onChange={(event) => picked(event.currentTarget)} />
-    </Box>
+    </>
+  );
+}
+
+/**
+ * The games the modules offer free, a row each with what the game is, and for an administrator the
+ * button that downloads it, busy as long as its download runs; everyone else is told who can.
+ */
+function FreeDownloads({ games, moduleOf, onFetched }: { games: CatalogGame[]; moduleOf: Map<string, GameModule>; onFetched: () => Promise<void> }) {
+  useSignals();
+  const admin = currentUser.value?.admin === true;
+  // Those being fetched, by module and id.
+  const [fetching, setFetching] = useState<string[]>([]);
+  const fetchGame = async (game: CatalogGame) => {
+    setFetching((keys) => [...keys, keyOf(game)]);
+    try {
+      await execCommand(fetchCommand(game.module, game.id));
+      notify({ message: `${game.title} was downloaded`, color: 'green' });
+    } catch (error) {
+      notify({ message: `${game.title} was not downloaded: ${error instanceof Error ? error.message : String(error)}`, color: 'red' });
+    } finally {
+      setFetching((keys) => keys.filter((key) => key !== keyOf(game)));
+      void onFetched();
+    }
+  };
+
+  return (
+    <>
+      <BrowseHeading total={games.length}>Free downloads</BrowseHeading>
+      {!admin && games.some((game) => fetchable(moduleOf.get(game.module), game.id)) && <Text size='sm' c='dimmed' mt={-6} mb='xs'>An administrator can download them.</Text>}
+      <SimpleGrid cols={{ base: 1, sm: 2, xl: 3 }} spacing='xl' verticalSpacing={0}>
+        {games.map((game) => {
+          const size = game.download === undefined ? '' : formatBytes(game.download);
+          return (
+            <Group key={keyOf(game)} gap='md' wrap='nowrap' py={8} style={{ borderBottom: '1px solid var(--mrx-hairline)' }}>
+              <Box style={{ flex: 1, minWidth: 0 }}>
+                <Text size='sm' fw={600} truncate='end'>{game.title}</Text>
+                {game.about && <Text size='xs' c='dimmed' lineClamp={2} title={game.about}>{game.about}</Text>}
+              </Box>
+              {admin && fetchable(moduleOf.get(game.module), game.id)
+                ? (
+                  <Button
+                    size='compact-sm'
+                    variant='light'
+                    leftSection={<TablerIcon name='download' size={14} />}
+                    loading={fetching.includes(keyOf(game))}
+                    onClick={() => void fetchGame(game)}
+                    aria-label={`Download ${game.title}`}
+                    style={{ flex: 'none' }}
+                    data-game-download
+                  >
+                    {size || 'Download'}
+                  </Button>
+                )
+                : size && <Text size='xs' c='dimmed' style={{ flex: 'none' }}>{size}</Text>}
+            </Group>
+          );
+        })}
+      </SimpleGrid>
+    </>
   );
 }
 
@@ -395,14 +419,16 @@ function PlayingNow({ servers, games, moduleOf, onOpen }: {
   });
   if (shown.length === 0) return null;
   return (
-    <Stack gap='sm' data-games-playing>
-      <Title order={2} size='h4'>Playing now</Title>
+    <Box mb={30} data-games-playing>
+      <BrowseHeading>Playing now</BrowseHeading>
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing='sm'>
         {shown.map(({ server, module, game }) => (
           <UnstyledButton
             key={server.id}
             onClick={() => onOpen(server, module)}
             aria-label={`${server.title}: open ${server.startedBy}'s server`}
+            className='mrx-raise mrx-raise-part'
+            style={{ borderRadius: 'var(--mantine-radius-md)' }}
             data-games-server={server.id}
           >
             <Paper withBorder p='xs' radius='md'>
@@ -422,20 +448,19 @@ function PlayingNow({ servers, games, moduleOf, onOpen }: {
           </UnstyledButton>
         ))}
       </SimpleGrid>
-    </Stack>
+    </Box>
   );
 }
 
 /**
- * Over the picture of an installed game: the heart that makes it one of the reader's favourites,
- * which the page opens on, or takes it out; filled while it is one. Its click does not open the
- * game. The guest has no favourites, which are kept in the reader's home, and no heart; nor has a
- * sign-in shown as a group, which writes nothing.
+ * In the corner of an installed game's picture: the heart that makes it one of the reader's
+ * favourites, which the page has a shelf of, or takes it out; filled while it is one, and there only
+ * under the pointer while it is not. Who keeps none, the guest and a sign-in shown as a group, which
+ * write nothing, has no heart.
  */
 function FavouriteButton({ path, title }: { path: string; title: string }) {
   useSignals();
   const [busy, setBusy] = useState(false);
-  if (!mayWrite.value) return null;
   const liked = starredPaths.value.has(path);
   const toggle = () => {
     setBusy(true);
@@ -446,21 +471,20 @@ function FavouriteButton({ path, title }: { path: string; title: string }) {
       .finally(() => setBusy(false));
   };
   return (
-    <Box pos='absolute' top={6} right={6} onClick={(event) => event.stopPropagation()}>
-      <Tooltip label={liked ? 'A favourite: take it out' : 'Add to your favourites'}>
-        <ActionIcon
-          variant={liked ? 'filled' : 'default'}
-          color={liked ? 'red' : undefined}
-          loading={busy}
-          aria-label={liked ? 'Take it out of your favourites' : 'Add it to your favourites'}
-          aria-pressed={liked}
-          onClick={toggle}
-          data-game-favourite
-        >
-          <TablerIcon name={liked ? 'heart-filled' : 'heart'} size={16} />
-        </ActionIcon>
-      </Tooltip>
-    </Box>
+    <Tooltip label={liked ? 'A favourite: take it out' : 'Add to your favourites'}>
+      <ActionIcon
+        variant='default'
+        c={liked ? 'red.5' : undefined}
+        loading={busy}
+        aria-label={liked ? 'Take it out of your favourites' : 'Add it to your favourites'}
+        aria-pressed={liked}
+        onClick={toggle}
+        data-offer={!liked || undefined}
+        data-game-favourite
+      >
+        <TablerIcon name={liked ? 'heart-filled' : 'heart'} size={16} />
+      </ActionIcon>
+    </Tooltip>
   );
 }
 
